@@ -17,7 +17,11 @@ export class EcdsaSignature
     private static readonly TrailingBytes = 'EcdsaSignature: unexpected trailing bytes after the second INTEGER'
     private static readonly IntegerTooLong = 'EcdsaSignature: INTEGER does not fit the coordinate size'
 
-    /** The raw `r || s` (two `coordinateBytes`-wide big-endian integers) of the DER ECDSA signature `der`. */
+    /**
+     * The raw `r || s` (two `coordinateBytes`-wide big-endian integers) of the DER ECDSA signature `der`. Lengths are
+     * read short-form only, which is all a P-256 signature (SEQUENCE ≤ ~70 bytes, the only thing KMS
+     * EC_SIGN_P256_SHA256 returns) ever uses; a larger curve would need a multi-byte length guard added here.
+     */
     public static RawFromDer(der: Uint8Array, coordinateBytes: number): Uint8Array
     {
         const E = EcdsaSignature

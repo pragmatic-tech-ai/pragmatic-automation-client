@@ -188,23 +188,24 @@ class FakeKms
         const jwk = await exportJWK(privateKey)
         return Buffer.from(jwk.d as string, 'base64url').toString('hex')
     }
-}
 
-function NewSettings(): KmsSettings
-{
-    return new KmsSettings('pragmatic-ops', 'europe-west3', 'mvp-ops', 'coordinator-assertion', '1', '/unused/sa-key.json')
+    /** The coordinator KMS key settings the tests drive against (SA key file path is unused — the fake injects auth). */
+    public static Settings(): KmsSettings
+    {
+        return new KmsSettings('pragmatic-ops', 'europe-west3', 'mvp-ops', 'coordinator-assertion', '1', '/unused/sa-key.json')
+    }
 }
 
 test('KmsSettings.KeyName builds the full cryptoKeyVersion resource name', () =>
 {
     assert.equal(
-        NewSettings().KeyName(),
+        FakeKms.Settings().KeyName(),
         'projects/pragmatic-ops/locations/europe-west3/keyRings/mvp-ops/cryptoKeys/coordinator-assertion/cryptoKeyVersions/1')
 })
 
 test('an assertion signed through KmsEcSigner verifies under the key the fake KMS exposes', async () =>
 {
-    const settings = NewSettings()
+    const settings = FakeKms.Settings()
     const kms = await FakeKms.Start(settings)
     try
     {
@@ -225,7 +226,7 @@ test('an assertion signed through KmsEcSigner verifies under the key the fake KM
 
 test('KmsEcSigner.Sign posts the SHA-256 digest to the full key name at :asymmetricSign', async () =>
 {
-    const settings = NewSettings()
+    const settings = FakeKms.Settings()
     const kms = await FakeKms.Start(settings)
     try
     {
@@ -246,7 +247,7 @@ test('KmsEcSigner.Sign posts the SHA-256 digest to the full key name at :asymmet
 
 test('KmsEcSigner fetches the public key once and caches it across mints', async () =>
 {
-    const settings = NewSettings()
+    const settings = FakeKms.Settings()
     const kms = await FakeKms.Start(settings)
     try
     {

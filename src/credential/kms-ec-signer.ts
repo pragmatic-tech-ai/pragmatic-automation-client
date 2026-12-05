@@ -103,7 +103,7 @@ export class KmsEcSigner implements IEcSigner
         {
             throw new Error(S.NoPem)
         }
-        const key = await importSPKI(pem, S.Alg, { extractable: true })
+        const key = await importSPKI(pem, S.Alg)
         const exported = await exportJWK(key)
         const kid = await calculateJwkThumbprint(exported)
         return { Jwk: { ...exported, kid, alg: S.Alg, use: S.Use }, Kid: kid }
