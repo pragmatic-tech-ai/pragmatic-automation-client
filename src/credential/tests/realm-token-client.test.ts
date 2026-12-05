@@ -2,9 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify, type JWK } from 'jose'
+import { decodeJwt } from 'jose'
 import { LocalEcSigner } from '../../crypto/local-ec-signer.js'
 import { RealmTokenClient } from '../realm-token-client.js'
+import { B1AssertionMirror } from '../../tests/b1-assertion-mirror.js'
 
 const ClientId = 'coordinator'
 const Issuer = 'https://login.pragmatic-tech.ai/realms/pragmatic-001'
@@ -61,79 +62,6 @@ class Clock
     public Now(): Date
     {
         return new Date(this.Millis)
-    }
-}
-
-/**
- * B1's ClientAssertionVerifier, mirrored with jose (pragmatic-tenant-idp is a container service, not a published
- * package). Every check from src/clients/client-assertion-verifier.ts: ES256/RS256 + registered kid, iss === sub ===
- * clientId, aud === the realm issuer, exp - iat <= 60, iat not in the future, a required-claims set, and a one-shot jti.
- */
-class B1AssertionVerifier
-{
-    private static readonly MaxLifetimeSeconds = 60
-    private static readonly SkewSeconds = 5
-    private static readonly MsPerSecond = 1000
-
-    private readonly jwks: ReturnType<typeof createLocalJWKSet>
-    private readonly seenJtis = new Set<string>()
-
-    public constructor(
-        private readonly key: JWK,
-        private readonly clientId: string,
-        private readonly audience: string,
-        private readonly now: () => Date)
-    {
-        this.jwks = createLocalJWKSet({ keys: [key] })
-    }
-
-    public async Accepts(assertion: string): Promise<boolean>
-    {
-        try
-        {
-            return await this.Check(assertion)
-        }
-        catch
-        {
-            return false
-        }
-    }
-
-    private async Check(assertion: string): Promise<boolean>
-    {
-        const V = B1AssertionVerifier
-        const header = decodeProtectedHeader(assertion)
-        if ((header.alg !== 'ES256' && header.alg !== 'RS256') || typeof header.kid !== 'string' || header.kid !== this.key.kid)
-        {
-            return false
-        }
-        const now = this.now()
-        const { payload } = await jwtVerify(assertion, this.jwks, {
-            algorithms: ['ES256', 'RS256'],
-            audience: this.audience,
-            currentDate: now,
-            clockTolerance: V.SkewSeconds,
-            requiredClaims: ['iss', 'sub', 'exp', 'iat', 'jti'],
-        })
-        if (payload.iss !== this.clientId || payload.sub !== this.clientId)
-        {
-            return false
-        }
-        if (typeof payload.iat !== 'number' || typeof payload.exp !== 'number' || typeof payload.jti !== 'string' || payload.jti.length === 0)
-        {
-            return false
-        }
-        const nowSeconds = Math.floor(now.getTime() / V.MsPerSecond)
-        if (payload.iat > nowSeconds + V.SkewSeconds || payload.exp - payload.iat > V.MaxLifetimeSeconds)
-        {
-            return false
-        }
-        if (this.seenJtis.has(payload.jti))
-        {
-            return false
-        }
-        this.seenJtis.add(payload.jti)
-        return true
     }
 }
 
@@ -216,16 +144,16 @@ test('the assertion RealmTokenClient mints passes B1 ClientAssertionVerifier; ta
         await client.Acquire(Resource)
         const assertion = endpoint.Posts[0].client_assertion
 
-        const verifier = new B1AssertionVerifier(signer.PublicJwk, ClientId, Issuer, () => new Date())
+        const verifier = new B1AssertionMirror(signer.PublicJwk, ClientId, Issuer, () => new Date())
         assert.equal(await verifier.Accepts(assertion), true)
 
         const tampered = assertion.slice(0, -4) + 'AAAA'
-        assert.equal(await new B1AssertionVerifier(signer.PublicJwk, ClientId, Issuer, () => new Date()).Accepts(tampered), false)
+        assert.equal(await new B1AssertionMirror(signer.PublicJwk, ClientId, Issuer, () => new Date()).Accepts(tampered), false)
 
         const expiredClient = new RealmTokenClient(signer, ClientId, Issuer, endpoint.Url(), () => new Date('2020-01-01T00:00:00Z'))
         await expiredClient.Acquire(Resource)
         const expired = endpoint.Posts[endpoint.Posts.length - 1].client_assertion
-        assert.equal(await new B1AssertionVerifier(signer.PublicJwk, ClientId, Issuer, () => new Date()).Accepts(expired), false)
+        assert.equal(await new B1AssertionMirror(signer.PublicJwk, ClientId, Issuer, () => new Date()).Accepts(expired), false)
     }
     finally
     {
