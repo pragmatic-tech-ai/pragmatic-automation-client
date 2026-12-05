@@ -1,1 +1,12 @@
-export {}
+export { AutomationClient } from './automation-client.js'
+export { KmsEcSigner, type IGcpAuthClient } from './credential/kms-ec-signer.js'
+export { KmsSettings } from './credential/kms-settings.js'
+export { RealmTokenClient } from './credential/realm-token-client.js'
+export { ClientAssertion } from './credential/client-assertion.js'
+export { LocalEcSigner } from './crypto/local-ec-signer.js'
+export { EcdsaSignature } from './crypto/ecdsa-signature.js'
+export type { IEcSigner } from './crypto/ec-signer.js'
+export { ConsoleClient, ConsoleAuthError, ConsoleCallError } from './console/console-client.js'
+export { InvokeResult } from './console/invoke-result.js'
+export { HttpResponse } from './http/http-response.js'
+export { FetchHttpTransport, type IHttpTransport } from './http/http-transport.js'
