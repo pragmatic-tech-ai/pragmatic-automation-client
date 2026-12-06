@@ -35,7 +35,7 @@ export class ActionRequest
     }
 
     /** As `Build`, but over an already-parsed JSON value (an object or array) rather than bytes. */
-    public static FromValue(action: CatalogueAction, params: ReadonlyMap<string, string>, body: unknown | undefined): ActionRequest
+    public static FromValue(action: CatalogueAction, params: ReadonlyMap<string, string>, body: unknown): ActionRequest
     {
         const path = ActionRequest.FillPath(action, params)
         return new ActionRequest(action.Method, path, ActionRequest.FreezeValue(body))

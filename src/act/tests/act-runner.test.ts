@@ -26,10 +26,16 @@ class FakeConsole implements IHttpTransport
     public readonly Sends: Array<{ Method: string, Path: string, Body: Uint8Array | undefined, Approval: string | undefined }> = []
     public Approval: unknown = undefined
     public CatalogueStatus = 200
+    /** When set, the catalogue answer waits for it: lets a test prove two consoles are fetched concurrently. */
+    public CatalogueHold: Promise<void> | undefined = undefined
+    /** Resolves once this console has received its catalogue request. */
+    public readonly CatalogueSeen: Promise<void>
+    private markSeen: () => void = () => {}
     public OnAction: (method: string, path: string, body: Uint8Array | undefined, approval: string | undefined) => Reply = () => ({ status: 500, body: {} })
 
     public constructor(private readonly catalogue: readonly unknown[])
     {
+        this.CatalogueSeen = new Promise<void>(resolve => { this.markSeen = resolve })
     }
 
     public async PostForm(): Promise<HttpResponse>
@@ -44,6 +50,11 @@ class FakeConsole implements IHttpTransport
         this.Sends.push({ Method: method, Path: path, Body: body, Approval: approval })
         if (method === 'GET' && path === ActionsPath)
         {
+            this.markSeen()
+            if (this.CatalogueHold !== undefined)
+            {
+                await this.CatalogueHold
+            }
             return this.CatalogueStatus === 200 ? new HttpResponse(200, { actions: this.catalogue }) : new HttpResponse(this.CatalogueStatus, { error: 'x' })
         }
         if (method === 'GET' && path.startsWith('/api/automation/approvals/'))
@@ -336,6 +347,21 @@ test('Search keeps the other console actions when one console answers 401, and t
     assert.ok(result.Errors[0].Error.length > 0)
     assert.equal(result.Errors[0].Error.includes('svc-token'), false)
     assert.equal(result.Errors[0].Error, 'ConsoleAuthError: ConsoleClient: the bearer was rejected with status 401')
+})
+
+test('Search with no console fetches the consoles concurrently, not one after another', async () =>
+{
+    const fixture = new TwoConsoleFixture([SuspendEntry], [ResumeEntry])
+    fixture.Alpha.CatalogueHold = fixture.Beta.CatalogueSeen
+    const runner = await fixture.Runner()
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const sequential = new Promise<'sequential'>(resolve => { timer = setTimeout(() => resolve('sequential'), 2000) })
+    const result = await Promise.race([runner.Search(''), sequential])
+    clearTimeout(timer)
+
+    assert.notEqual(result, 'sequential', 'alpha waits on beta: a one-after-another search never completes')
+    assert.deepEqual((result as Awaited<ReturnType<ActRunner['Search']>>).Actions.map(a => a.Console), ['alpha', 'beta'])
 })
 
 test('Search restricted to one console reports only that console', async () =>

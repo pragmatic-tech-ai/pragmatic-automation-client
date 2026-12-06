@@ -104,6 +104,38 @@ class BinHarness
     }
 }
 
+/** The literals of the stdio session: one home, so the requests and the assertions cannot drift. */
+class StdioSession
+{
+    public static readonly JsonRpc = '2.0'
+    public static readonly ProtocolVersion = '2025-03-26'
+    public static readonly Initialize = 'initialize'
+    public static readonly Initialized = 'notifications/initialized'
+    public static readonly ToolsList = 'tools/list'
+    public static readonly ToolsCall = 'tools/call'
+    public static readonly InvokeTool = 'invoke'
+    public static readonly ToolNames: readonly string[] = ['list_actions', 'invoke', 'get_approval']
+    public static readonly UnknownConsole = 'nope'
+    public static readonly UnknownConsolePattern = /nope/
+    public static readonly AnyAction = 'x.y'
+    public static readonly MissingTool = 'missing tool '
+    public static readonly TempPrefix = 'act-mcp-'
+    public static readonly ConfigFile = 'act.json'
+    public static readonly KeyFile = 'sa.json'
+    public static readonly MissingConfigFile = 'does-not-exist.json'
+    public static readonly Loopback = 'http://127.0.0.1:1'
+    public static readonly UsageExit = 64
+
+    public static Config(keyFile: string): unknown
+    {
+        const S = StdioSession
+        return {
+            kms: { project: 'p', location: 'l', keyRing: 'r', cryptoKey: 'k', cryptoKeyVersion: '1', serviceAccountKeyFile: keyFile },
+            consoles: { local: { kind: 'tenant', baseUrl: S.Loopback, resource: 'res', issuer: S.Loopback, clientId: 'cid', consoleUrl: S.Loopback } },
+        }
+    }
+}
+
 describe('pragmatic-act-mcp bin over real stdio', () =>
 {
     let dir = ''
@@ -111,13 +143,10 @@ describe('pragmatic-act-mcp bin over real stdio', () =>
 
     before(async () =>
     {
-        dir = await mkdtemp(join(tmpdir(), 'act-mcp-'))
-        configPath = join(dir, 'act.json')
-        const keyFile = join(dir, 'sa.json')
-        await writeFile(configPath, JSON.stringify({
-            kms: { project: 'p', location: 'l', keyRing: 'r', cryptoKey: 'k', cryptoKeyVersion: '1', serviceAccountKeyFile: keyFile },
-            consoles: { local: { kind: 'tenant', baseUrl: 'http://127.0.0.1:1', resource: 'res', issuer: 'http://127.0.0.1:1', clientId: 'cid', consoleUrl: 'http://127.0.0.1:1' } },
-        }))
+        dir = await mkdtemp(join(tmpdir(), StdioSession.TempPrefix))
+        configPath = join(dir, StdioSession.ConfigFile)
+        const keyFile = join(dir, StdioSession.KeyFile)
+        await writeFile(configPath, JSON.stringify(StdioSession.Config(keyFile)))
     })
 
     after(async () =>
@@ -127,22 +156,23 @@ describe('pragmatic-act-mcp bin over real stdio', () =>
 
     it('lists the three tools, reports an unknown console as an error result, and keeps stdout pure JSON-RPC', async () =>
     {
+        const S = StdioSession
         const bin = new BinHarness(configPath)
-        bin.Send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '0' } } })
+        bin.Send({ jsonrpc: S.JsonRpc, id: 1, method: S.Initialize, params: { protocolVersion: S.ProtocolVersion, capabilities: {}, clientInfo: { name: 'test', version: '0' } } })
         await bin.Response(1)
-        bin.Send({ jsonrpc: '2.0', method: 'notifications/initialized' })
-        bin.Send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+        bin.Send({ jsonrpc: S.JsonRpc, method: S.Initialized })
+        bin.Send({ jsonrpc: S.JsonRpc, id: 2, method: S.ToolsList })
         const list = await bin.Response(2)
         const names = list.result.tools.map((t: { name: string }) => t.name)
-        for (const expected of ['list_actions', 'invoke', 'get_approval'])
+        for (const expected of S.ToolNames)
         {
-            assert.ok(names.includes(expected), 'missing tool ' + expected)
+            assert.ok(names.includes(expected), S.MissingTool + expected)
         }
-        bin.Send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'invoke', arguments: { console: 'nope', action: 'x.y' } } })
+        bin.Send({ jsonrpc: S.JsonRpc, id: 3, method: S.ToolsCall, params: { name: S.InvokeTool, arguments: { console: S.UnknownConsole, action: S.AnyAction } } })
         const call = await bin.Response(3)
         assert.equal(call.result.isError, true)
-        assert.match(call.result.content[0].text, /nope/)
-        bin.Send({ jsonrpc: '2.0', id: 4, method: 'tools/list' })
+        assert.match(call.result.content[0].text, S.UnknownConsolePattern)
+        bin.Send({ jsonrpc: S.JsonRpc, id: 4, method: S.ToolsList })
         await bin.Response(4)
 
         const finished = await bin.Finish()
@@ -150,15 +180,15 @@ describe('pragmatic-act-mcp bin over real stdio', () =>
         assert.ok(lines.length >= 4)
         for (const line of lines)
         {
-            assert.equal(JSON.parse(line).jsonrpc, '2.0')
+            assert.equal(JSON.parse(line).jsonrpc, S.JsonRpc)
         }
     })
 
     it('exits 64 with a stderr message and an empty stdout when the config file is missing', async () =>
     {
-        const bin = new BinHarness(join(dir, 'does-not-exist.json'))
+        const bin = new BinHarness(join(dir, StdioSession.MissingConfigFile))
         const finished = await bin.Wait()
-        assert.equal(finished.Code, 64)
+        assert.equal(finished.Code, StdioSession.UsageExit)
         assert.ok(finished.Stderr.length > 0)
         assert.equal(finished.Stdout, '')
     })

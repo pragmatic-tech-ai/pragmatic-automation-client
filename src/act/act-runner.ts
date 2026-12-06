@@ -150,7 +150,7 @@ export class ActRunner
     }
 
     /** As `Invoke`, but the body is a JSON value that is frozen to its canonical bytes (so a reordered object redeems a queued approval). */
-    public InvokeValue(console: string, actionId: string, params: ReadonlyMap<string, string>, body: unknown | undefined, options: InvokeOptions): Promise<ActOutcome>
+    public InvokeValue(console: string, actionId: string, params: ReadonlyMap<string, string>, body: unknown, options: InvokeOptions): Promise<ActOutcome>
     {
         return this.Act(console, actionId, options, action => ActionRequest.FromValue(action, params, body))
     }

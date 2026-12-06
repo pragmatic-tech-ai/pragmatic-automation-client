@@ -138,9 +138,9 @@ export class ActMcpServer
         {
             const outcome = await this.runner.InvokeValue(console, action, new Map(Object.entries(params ?? {})), body, { Wait: false, ApprovalId: approvalId })
             const json = outcome.ToJson()
-            if (outcome.Kind === OutcomeKind.Queued)
+            if (outcome.Kind === OutcomeKind.Queued && outcome.Approval !== undefined)
             {
-                json[C.NextField] = C.NextMessage(outcome.Approval?.Id ?? C.EmptyQuery)
+                json[C.NextField] = C.NextMessage(outcome.Approval.Id)
             }
             return ToolResult.Of(json)
         }
