@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { HttpResponse } from '../../http/http-response.js'
 import type { IHttpTransport } from '../../http/http-transport.js'
 import { LocalEcSigner } from '../../crypto/local-ec-signer.js'
@@ -24,10 +25,17 @@ class FakeConsole implements IHttpTransport
 {
     public readonly Sends: Array<{ Method: string, Path: string, Body: Uint8Array | undefined, Approval: string | undefined }> = []
     public Approval: unknown = undefined
+    public CatalogueStatus = 200
+    /** When set, the catalogue answer waits for it: lets a test prove two consoles are fetched concurrently. */
+    public CatalogueHold: Promise<void> | undefined = undefined
+    /** Resolves once this console has received its catalogue request. */
+    public readonly CatalogueSeen: Promise<void>
+    private markSeen: () => void = () => {}
     public OnAction: (method: string, path: string, body: Uint8Array | undefined, approval: string | undefined) => Reply = () => ({ status: 500, body: {} })
 
     public constructor(private readonly catalogue: readonly unknown[])
     {
+        this.CatalogueSeen = new Promise<void>(resolve => { this.markSeen = resolve })
     }
 
     public async PostForm(): Promise<HttpResponse>
@@ -42,7 +50,12 @@ class FakeConsole implements IHttpTransport
         this.Sends.push({ Method: method, Path: path, Body: body, Approval: approval })
         if (method === 'GET' && path === ActionsPath)
         {
-            return new HttpResponse(200, { actions: this.catalogue })
+            this.markSeen()
+            if (this.CatalogueHold !== undefined)
+            {
+                await this.CatalogueHold
+            }
+            return this.CatalogueStatus === 200 ? new HttpResponse(200, { actions: this.catalogue }) : new HttpResponse(this.CatalogueStatus, { error: 'x' })
         }
         if (method === 'GET' && path.startsWith('/api/automation/approvals/'))
         {
@@ -271,4 +284,133 @@ test('Approval reads one approval view through the console', async () =>
 
     assert.equal(view.Id, 'ap_1')
     assert.equal(view.ActionId, 'platform.tenants.suspend')
+})
+
+class TwoConsoleFixture
+{
+    public readonly Alpha: FakeConsole
+    public readonly Beta: FakeConsole
+
+    public constructor(alpha: readonly unknown[], beta: readonly unknown[])
+    {
+        this.Alpha = new FakeConsole(alpha)
+        this.Beta = new FakeConsole(beta)
+    }
+
+    public async Runner(): Promise<ActRunner>
+    {
+        const signer = await LocalEcSigner.Create()
+        const kms = new KmsSettings('p', 'l', 'r', 'k', '1', 'C:/x/key.json')
+        const profile = (name: string): ConsoleProfile => new ConsoleProfile(name, ConsoleKind.Platform, BaseUrl, Resource, 'https://login.pragmatic-tech.ai/realms/pragmatic-001', 'coordinator', ConsoleUrl)
+        const config = new ActConfig(kms, new Map([['alpha', profile('alpha')], ['beta', profile('beta')]]))
+        const fakes = new Map<string, FakeConsole>([['alpha', this.Alpha], ['beta', this.Beta]])
+        const clientFor = async (p: ConsoleProfile): Promise<AutomationClient> =>
+        {
+            const fake = fakes.get(p.Name)!
+            return new AutomationClient(signer, 'coordinator', 'https://login.test', 'https://login.test/token', new ConsoleClient(BaseUrl, fake), () => new Date(), fake)
+        }
+        let ms = 0
+        const watcherFor = (read: (path: string) => Promise<unknown>): ApprovalWatcher =>
+            new ApprovalWatcher(read, async wait => { ms += wait }, () => new Date(ms))
+        return new ActRunner(config, clientFor, watcherFor)
+    }
+}
+
+test('Consoles lists the configured profiles in config order', async () =>
+{
+    const runner = await new TwoConsoleFixture([], []).Runner()
+
+    assert.deepEqual(runner.Consoles().map(c => c.Name), ['alpha', 'beta'])
+})
+
+test('Search with no console lists every console action tagged with its console', async () =>
+{
+    const runner = await new TwoConsoleFixture([SuspendEntry], [ResumeEntry]).Runner()
+
+    const result = await runner.Search('')
+
+    assert.deepEqual(result.Actions.map(a => a.Console + ':' + a.Action.ActionId), ['alpha:platform.tenants.suspend', 'beta:platform.tenants.resume'])
+    assert.equal(result.Errors.length, 0)
+})
+
+test('Search keeps the other console actions when one console answers 401, and the error carries no token text', async () =>
+{
+    const fixture = new TwoConsoleFixture([SuspendEntry], [ResumeEntry])
+    fixture.Alpha.CatalogueStatus = 401
+    const runner = await fixture.Runner()
+
+    const result = await runner.Search('')
+
+    assert.deepEqual(result.Actions.map(a => a.Console), ['beta'])
+    assert.equal(result.Errors.length, 1)
+    assert.equal(result.Errors[0].Console, 'alpha')
+    assert.ok(result.Errors[0].Error.length > 0)
+    assert.equal(result.Errors[0].Error.includes('svc-token'), false)
+    assert.equal(result.Errors[0].Error, 'ConsoleAuthError: ConsoleClient: the bearer was rejected with status 401')
+})
+
+test('Search with no console fetches the consoles concurrently, not one after another', async () =>
+{
+    const fixture = new TwoConsoleFixture([SuspendEntry], [ResumeEntry])
+    fixture.Alpha.CatalogueHold = fixture.Beta.CatalogueSeen
+    const runner = await fixture.Runner()
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const sequential = new Promise<'sequential'>(resolve => { timer = setTimeout(() => resolve('sequential'), 2000) })
+    const result = await Promise.race([runner.Search(''), sequential])
+    clearTimeout(timer)
+
+    assert.notEqual(result, 'sequential', 'alpha waits on beta: a one-after-another search never completes')
+    assert.deepEqual((result as Awaited<ReturnType<ActRunner['Search']>>).Actions.map(a => a.Console), ['alpha', 'beta'])
+})
+
+test('Search restricted to one console reports only that console', async () =>
+{
+    const runner = await new TwoConsoleFixture([SuspendEntry], [ResumeEntry]).Runner()
+
+    const result = await runner.Search('resume', 'beta')
+
+    assert.deepEqual(result.Actions.map(a => a.Console), ['beta'])
+})
+
+test('Search on an unknown console throws an ActUsageError', async () =>
+{
+    const runner = await new TwoConsoleFixture([SuspendEntry], [ResumeEntry]).Runner()
+
+    await assert.rejects(() => runner.Search('', 'no-such-console'), ActUsageError)
+})
+
+test('InvokeValue sends byte-identical canonical bodies for a reordered object, so the redeem digest matches', async () =>
+{
+    const fixture = new TwoConsoleFixture([SuspendEntry], [])
+    let queuedDigest = ''
+    fixture.Alpha.OnAction = (_m, _p, body, approval) =>
+    {
+        const digest = createHash('sha256').update(body ?? new Uint8Array()).digest('hex')
+        if (approval === undefined)
+        {
+            queuedDigest = digest
+            return { status: 202, body: { approval: { id: 'ap_1', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z' } } }
+        }
+        return digest === queuedDigest ? { status: 200, body: { applied: true } } : { status: 409, body: { error: 'approval_conflict', reason: 'digest' } }
+    }
+    const runner = await fixture.Runner()
+    const params = new Map([['id', 't1']])
+
+    const queued = await runner.InvokeValue('alpha', 'platform.tenants.suspend', params, { reason: 'cleanup', force: true }, { Wait: false })
+    const redeemed = await runner.InvokeValue('alpha', 'platform.tenants.suspend', params, { force: true, reason: 'cleanup' }, { Wait: false, ApprovalId: 'ap_1' })
+
+    assert.equal(queued.Kind, OutcomeKind.Queued)
+    assert.equal(redeemed.Kind, OutcomeKind.Executed)
+})
+
+test('InvokeValue refuses a local None action without any action call', async () =>
+{
+    const fixture = new TwoConsoleFixture([DeleteEntry], [])
+    const runner = await fixture.Runner()
+
+    const outcome = await runner.InvokeValue('alpha', 'platform.tenants.delete', new Map([['id', 't1']]), undefined, { Wait: false })
+
+    assert.equal(outcome.Local, true)
+    assert.equal(fixture.Alpha.ActionSends().length, 0)
 })

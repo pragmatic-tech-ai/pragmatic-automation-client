@@ -4,7 +4,7 @@ import { ConsoleClient } from '../console/console-client.js'
 import { KmsEcSigner } from '../credential/kms-ec-signer.js'
 import type { IEcSigner } from '../crypto/ec-signer.js'
 import { OidcDiscovery } from './oidc-discovery.js'
-import { ActionCatalogue, AutomationLevel } from './action-catalogue.js'
+import { ActionCatalogue, AutomationLevel, type CatalogueAction } from './action-catalogue.js'
 import { ActionRequest } from './action-request.js'
 import { ApprovalWatcher, ApprovalView, ApprovalState } from './approval-watcher.js'
 import { ActOutcome } from './act-outcome.js'
@@ -18,6 +18,27 @@ export interface InvokeOptions
     ApprovalId?: string
     TimeoutMs?: number
     PollMs?: number
+}
+
+/** One catalogued action, tagged with the name of the console that offers it. */
+export interface ConsoleAction
+{
+    Console: string
+    Action: CatalogueAction
+}
+
+/** A console whose catalogue could not be read; `Error` is the error's name and message only. */
+export interface ConsoleSearchError
+{
+    Console: string
+    Error: string
+}
+
+/** The result of a (possibly cross-console) catalogue search: matches plus the consoles that failed. */
+export interface CatalogueSearch
+{
+    Actions: readonly ConsoleAction[]
+    Errors: readonly ConsoleSearchError[]
 }
 
 /**
@@ -43,6 +64,8 @@ export class ActRunner
     private static readonly DidYouMean = '. Did you mean: '
     private static readonly NoMatches = '. Run the actions command to list the catalogue.'
     private static readonly MaxSuggestions = 5
+    private static readonly ErrorSeparator = ': '
+    private static readonly UnknownError = 'Error: the console request failed'
 
     private readonly clients = new Map<string, AutomationClient>()
     private readonly catalogues = new Map<string, ActionCatalogue>()
@@ -88,8 +111,51 @@ export class ActRunner
         return catalogue
     }
 
+    /** The configured console profiles, in config order. */
+    public Consoles(): readonly ConsoleProfile[]
+    {
+        return [...this.config.Consoles.values()]
+    }
+
+    /** Search one console (or every console concurrently); a console that fails is reported in `Errors` and never hides the others. */
+    public async Search(query: string, console?: string): Promise<CatalogueSearch>
+    {
+        const names = console === undefined ? this.Consoles().map(p => p.Name) : [this.Profile(console).Name]
+        const results = await Promise.all(names.map(name => this.SearchOne(name, query)))
+        return {
+            Actions: results.flatMap(r => r.Actions),
+            Errors: results.flatMap(r => r.Errors),
+        }
+    }
+
+    private async SearchOne(console: string, query: string): Promise<CatalogueSearch>
+    {
+        try
+        {
+            const catalogue = await this.Catalogue(console)
+            return { Actions: catalogue.Search(query).map(action => ({ Console: console, Action: action })), Errors: [] }
+        }
+        catch (err)
+        {
+            const C = ActRunner
+            const text = err instanceof Error ? err.name + C.ErrorSeparator + err.message : C.UnknownError
+            return { Actions: [], Errors: [{ Console: console, Error: text }] }
+        }
+    }
+
     /** Invoke `actionId` on `console`: refuse-locally a None, else drive the gate and relay the server's verdict. */
-    public async Invoke(console: string, actionId: string, params: ReadonlyMap<string, string>, body: Uint8Array | undefined, options: InvokeOptions): Promise<ActOutcome>
+    public Invoke(console: string, actionId: string, params: ReadonlyMap<string, string>, body: Uint8Array | undefined, options: InvokeOptions): Promise<ActOutcome>
+    {
+        return this.Act(console, actionId, options, action => ActionRequest.Build(action, params, body))
+    }
+
+    /** As `Invoke`, but the body is a JSON value that is frozen to its canonical bytes (so a reordered object redeems a queued approval). */
+    public InvokeValue(console: string, actionId: string, params: ReadonlyMap<string, string>, body: unknown, options: InvokeOptions): Promise<ActOutcome>
+    {
+        return this.Act(console, actionId, options, action => ActionRequest.FromValue(action, params, body))
+    }
+
+    private async Act(console: string, actionId: string, options: InvokeOptions, build: (action: CatalogueAction) => ActionRequest): Promise<ActOutcome>
     {
         const R = ActRunner
         const profile = this.Profile(console)
@@ -104,7 +170,7 @@ export class ActRunner
             const reason = action.Ceiling === AutomationLevel.None ? R.CeilingReason : R.SettingReason
             return ActOutcome.RefusedLocal(profile.Name, profile.ConsoleUrl, actionId, action.Ceiling, reason)
         }
-        const request = ActionRequest.Build(action, params, body)
+        const request = build(action)
         const client = await this.ClientFor(console)
         const result = await client.Invoke(profile.Resource, request.Method, request.Path, request.Body, options.ApprovalId)
         if (result.Kind === InvokeKind.Queued && options.Wait)

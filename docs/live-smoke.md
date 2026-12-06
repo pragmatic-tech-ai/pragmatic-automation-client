@@ -115,3 +115,23 @@ only the outcome JSON — never a token, assertion or body.
 
 Then confirm in the console's activity view that the executed actions are audited under `agent:coordinator`, the
 approval resolution under the owner, and that the None action left no mutation.
+
+## MCP smoke (`pragmatic-act-mcp`, owner-run)
+
+Also manual and owner-run, not CI — the tools are contract-tested in `src/mcp/**` and the e2e tests. This confirms the
+live wiring of the MCP face once. Preconditions as for the CLI smoke, with the server registered in Claude Code
+(`claude mcp add pragmatic-act -- pragmatic-act-mcp`; see [`pragmatic-act-mcp.md`](pragmatic-act-mcp.md)). Run Claude
+Code on mesh node `dev` — the server is its child process there, and platform admin is mesh-only. No tool result,
+stderr or log prints a token, assertion or request body.
+
+1. **Discovery.** Ask Claude Code to call `list_actions` with `{ "console": "platform" }`; expect the platform actions
+   with their `ceiling` and effective `level`, and an empty `errors` list.
+2. **An Autonomous action executes.** `invoke` an `autonomous`-level action; expect `"kind": "executed"`, audited in
+   the console as `agent:coordinator`.
+3. **A Supervised action queues, then redeems.** `invoke` a `supervised`-level action with its params and body; expect
+   `"kind": "queued"`, an `approval.id` and a `next` hint. Approve it in the platform console's **Approvals** section
+   (as the owner), then `invoke` again with the same console/action/params/body plus `approval_id`; expect
+   `"kind": "executed"`. A third `invoke` with the same `approval_id` returns `"kind": "conflict"`, `"reason": "used"`.
+
+Then confirm in the console's activity view that the executed actions are audited under `agent:coordinator` and the
+approval resolution under the owner.
