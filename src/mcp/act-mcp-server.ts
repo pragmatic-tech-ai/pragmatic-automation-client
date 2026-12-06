@@ -16,11 +16,11 @@ import { ToolResult } from './tool-result.js'
  */
 export class ActMcpServer
 {
-    // ServerVersion mirrors package.json (currently 0.2.0 on this branch; Task 4 bumps BOTH package.json and this
-    // constant to 0.3.0 together). The constructor signature is fixed at (runner), so the version is a hand-synced
+    // ServerVersion mirrors package.json (0.3.0, kept in step with package.json; the
+    // two are bumped together). The constructor signature is fixed at (runner), so the version is a hand-synced
     // constant rather than injected.
     private static readonly ServerName = 'pragmatic-act'
-    private static readonly ServerVersion = '0.2.0'
+    private static readonly ServerVersion = '0.3.0'
 
     private static readonly ListActionsTool = 'list_actions'
     private static readonly InvokeTool = 'invoke'
