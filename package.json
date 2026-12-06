@@ -33,8 +33,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "google-auth-library": "11.3.4",
-    "jose": "^6.0.0"
+    "jose": "^6.0.0",
+    "zod": "^3.25.0"
   },
   "devDependencies": {
     "@pragmatic-tech-ai/pragmatic-identity-source-oidc": "^0.37.0",

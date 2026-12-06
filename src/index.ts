@@ -21,3 +21,5 @@ export { ActRunner, type InvokeOptions, type CatalogueSearch, type ConsoleAction
 export { ActOutcome, OutcomeKind } from './act/act-outcome.js'
 export { ActCli, type ActCliIo } from './cli/act-cli.js'
 export { ExitCode } from './cli/exit-code.js'
+export { ActMcpServer } from './mcp/act-mcp-server.js'
+export { ToolResult } from './mcp/tool-result.js'
