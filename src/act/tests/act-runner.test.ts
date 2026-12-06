@@ -188,6 +188,20 @@ test('a 202 with Wait, then expired, is approval-expired', async () =>
     assert.equal(fake.ActionSends().length, 1)
 })
 
+test('a 202 with Wait that stays pending past the timeout is returned as queued, carrying the 202 approval id', async () =>
+{
+    const fake = new FakeConsole([SuspendEntry])
+    fake.Approval = PendingView()
+    fake.OnAction = () => ({ status: 202, body: { approval: { id: 'ap_1', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z' } } })
+    const runner = await BuildRunner(fake)
+
+    const outcome = await runner.Invoke('platform', 'platform.tenants.suspend', new Map([['id', 't1']]), undefined, { Wait: true, PollMs: 5, TimeoutMs: 12 })
+
+    assert.equal(outcome.Kind, OutcomeKind.Queued)
+    assert.equal(outcome.Approval?.Id, 'ap_1')
+    assert.equal(fake.ActionSends().length, 1)
+})
+
 test('a redeem with a stale approval id gets 409 used and maps to a conflict', async () =>
 {
     const fake = new FakeConsole([SuspendEntry])

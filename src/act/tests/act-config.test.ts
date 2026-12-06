@@ -124,10 +124,11 @@ test('DefaultPath returns the env override when set', () =>
     assert.equal(ActConfig.DefaultPath(env, 'C:/home'), 'X:/custom/act.json')
 })
 
-test('DefaultPath falls back to <home>/.pragmatic/act.json when the env var is absent', () =>
+test('DefaultPath falls back to <home>/.pragmatic/act.json joined with the platform separator', () =>
 {
-    const path = ActConfig.DefaultPath({}, 'C:/home')
-    assert.equal(path.replace(/\\/g, '/'), 'C:/home/.pragmatic/act.json')
+    // Native join, so the path is valid on the Linux coordinator/CI target too — not win32-joined everywhere.
+    assert.equal(ActConfig.DefaultPath({}, '/home/me'), join('/home/me', '.pragmatic', 'act.json'))
+    assert.equal(ActConfig.DefaultPath({}, 'C:/home'), join('C:/home', '.pragmatic', 'act.json'))
 })
 
 test('Load reads and parses a config file from disk', async () =>

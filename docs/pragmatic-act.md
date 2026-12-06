@@ -78,8 +78,10 @@ diagnostics. The exit code is the machine signal.
 { "kind": "conflict", "console": "platform", "requestedAction": "platform.tenants.suspend", "local": false, "reason": "used", "status": 409, "consoleUrl": "https://admin.pragmatic-tech.ai" }
 ```
 
-The `serverAction` field appears when the server resolved a **variant** id different from the requested one (a
-payload-discriminated action); both ids are always reported and the client never alters the body to "fix" it.
+The `serverAction` field carries the id the server named for the request (in a 403, a 202, or an approval). It equals
+`requestedAction` unless the server resolved a **variant** — a payload-discriminated action, e.g. `ledger.admin.invite`
+resolving to `ledger.admin.bind-subject`. Both ids are always reported and the client never alters the body to "fix"
+it. (On a local `None` refusal there is no server call, so `serverAction` mirrors the requested id.)
 
 ## Exit codes
 

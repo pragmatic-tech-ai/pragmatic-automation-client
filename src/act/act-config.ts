@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { win32 as pathWin32, posix as pathPosix } from 'node:path'
+import { join, win32 as pathWin32, posix as pathPosix } from 'node:path'
 import { KmsSettings } from '../credential/kms-settings.js'
 
 /** The action-id prefix of a console that exposes an automation endpoint. `cabinet` is catalogue-only (no prefix here). */
@@ -73,6 +73,10 @@ export class ActConfig
     private static readonly ProfileMembers: readonly string[] = ['kind', 'baseUrl', 'resource', 'issuer', 'clientId', 'consoleUrl']
     private static readonly TopMembers: readonly string[] = ['kms', 'consoles']
     private static readonly KeyFileEncoding = 'utf8'
+    private static readonly MessagePrefix = 'act config '
+    private static readonly RootLabel = '(root)'
+    private static readonly PathDetailSeparator = ' '
+    private static readonly SourceSeparator = ': '
 
     public constructor(
         public readonly Kms: KmsSettings,
@@ -90,7 +94,7 @@ export class ActConfig
         {
             return override
         }
-        return pathWin32.join(home, A.HomeConfigDir, A.HomeConfigFile)
+        return join(home, A.HomeConfigDir, A.HomeConfigFile)
     }
 
     /** Read and parse the config file at `path`. */
@@ -251,7 +255,8 @@ export class ActConfig
 
     private static Message(sourcePath: string, path: string, detail: string): string
     {
-        const where = path.length === 0 ? '(root)' : path
-        return 'act config ' + sourcePath + ': ' + where + ' ' + detail
+        const A = ActConfig
+        const where = path.length === 0 ? A.RootLabel : path
+        return A.MessagePrefix + sourcePath + A.SourceSeparator + where + A.PathDetailSeparator + detail
     }
 }

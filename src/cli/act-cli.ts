@@ -54,6 +54,7 @@ export class ActCli
     private static readonly MsPerSecond = 1000
     private static readonly Indent = 2
     private static readonly Newline = '\n'
+    private static readonly ErrorSeparator = ': '
     private static readonly BadParam = 'ActCli: --param must be key=value: '
     private static readonly BadTimeout = 'ActCli: --timeout must be a positive number of seconds: '
     private static readonly NeedArea = 'ActCli: a console, area and verb are required (see --help)'
@@ -248,7 +249,7 @@ export class ActCli
             return ExitCode.Auth
         }
         const error = err as Error
-        this.io.Stderr(error.name + ': ' + error.message + C.Newline)
+        this.io.Stderr(error.name + C.ErrorSeparator + error.message + C.Newline)
         return ExitCode.Error
     }
 
