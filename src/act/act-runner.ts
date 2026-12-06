@@ -65,6 +65,7 @@ export class ActRunner
     private static readonly NoMatches = '. Run the actions command to list the catalogue.'
     private static readonly MaxSuggestions = 5
     private static readonly ErrorSeparator = ': '
+    private static readonly UnknownError = 'Error: the console request failed'
 
     private readonly clients = new Map<string, AutomationClient>()
     private readonly catalogues = new Map<string, ActionCatalogue>()
@@ -136,8 +137,9 @@ export class ActRunner
         }
         catch (err)
         {
-            const error = err as Error
-            return { Actions: [], Errors: [{ Console: console, Error: error.name + ActRunner.ErrorSeparator + error.message }] }
+            const C = ActRunner
+            const text = err instanceof Error ? err.name + C.ErrorSeparator + err.message : C.UnknownError
+            return { Actions: [], Errors: [{ Console: console, Error: text }] }
         }
     }
 
