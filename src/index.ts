@@ -10,3 +10,5 @@ export { ConsoleClient, ConsoleAuthError, ConsoleCallError } from './console/con
 export { InvokeResult, InvokeKind, QueuedApproval } from './console/invoke-result.js'
 export { HttpResponse } from './http/http-response.js'
 export { FetchHttpTransport, type IHttpTransport } from './http/http-transport.js'
+export { ActConfig, ActConfigError, ConsoleProfile, ConsoleKind } from './act/act-config.js'
+export { OidcDiscovery, type DiscoveryResponse, type DiscoveryFetch } from './act/oidc-discovery.js'
