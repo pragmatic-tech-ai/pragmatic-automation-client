@@ -70,6 +70,31 @@ export class ApprovalView
             ticket === undefined ? undefined : new Date(ticket))
     }
 
+    /** The stable camelCase projection for output (the CLI and ActOutcome), omitting undefined values and never carrying preview. */
+    public ToJson(): Record<string, unknown>
+    {
+        const V = ApprovalView
+        const json: Record<string, unknown> = {
+            [V.IdField]: this.Id,
+            [V.StatusField]: this.State,
+            [V.ActionField]: this.ActionId,
+            [V.ExpiresAtField]: this.ExpiresAt.toISOString(),
+        }
+        if (this.ResolvedBy !== undefined)
+        {
+            json[V.ResolvedByField] = this.ResolvedBy
+        }
+        if (this.Reason !== undefined)
+        {
+            json[V.ReasonField] = this.Reason
+        }
+        if (this.TicketExpiresAt !== undefined)
+        {
+            json[V.TicketExpiresAtField] = this.TicketExpiresAt.toISOString()
+        }
+        return json
+    }
+
     private static Str(value: unknown): string | undefined
     {
         return typeof value === 'string' && value.length > 0 ? value : undefined

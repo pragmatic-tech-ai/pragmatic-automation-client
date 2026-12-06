@@ -16,3 +16,5 @@ export { ActionCatalogue, CatalogueAction, AutomationLevel } from './act/action-
 export { ActionRequest } from './act/action-request.js'
 export { ActUsageError } from './act/act-usage-error.js'
 export { ApprovalWatcher, ApprovalView, ApprovalState } from './act/approval-watcher.js'
+export { ActRunner, type InvokeOptions } from './act/act-runner.js'
+export { ActOutcome, OutcomeKind } from './act/act-outcome.js'
