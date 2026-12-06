@@ -15,7 +15,7 @@ const Resource = 'pragmatic-platform-admin'
 class FakeTokenEndpoint
 {
     public readonly Posts: Array<Record<string, string>> = []
-    public ExpiresIn = 300
+    public ExpiresIn: unknown = 300
 
     private constructor(private readonly server: Server)
     {
@@ -160,3 +160,25 @@ test('the assertion RealmTokenClient mints passes B1 ClientAssertionVerifier; ta
         await endpoint.Stop()
     }
 })
+
+for (const [label, expiresIn] of [['missing', undefined], ['zero', 0], ['negative', -5], ['a string', '300'], ['null', null]] as const)
+{
+    test(`a token response whose expires_in is ${label} is refused, never cached`, async () =>
+    {
+        const endpoint = await FakeTokenEndpoint.Start()
+        try
+        {
+            endpoint.ExpiresIn = expiresIn
+            const signer = await LocalEcSigner.Create()
+            const client = new RealmTokenClient(signer, ClientId, Issuer, endpoint.Url(), () => new Date())
+
+            await assert.rejects(client.Acquire(Resource), /token response carried no valid expires_in/)
+            await assert.rejects(client.Acquire(Resource), /token response carried no valid expires_in/)
+            assert.equal(endpoint.Posts.length, 2)
+        }
+        finally
+        {
+            await endpoint.Stop()
+        }
+    })
+}

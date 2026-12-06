@@ -14,8 +14,9 @@ class CachedToken
  * Exchanges a KMS-signed `private_key_jwt` for a realm service `at+jwt` at the token endpoint (`client_credentials`
  * grant, RFC 7523 / RFC 8693 `resource`). A fresh assertion — `aud` = the realm issuer, a unique `jti` — is minted on
  * every exchange, so the realm's one-shot jti store never sees a replay. Tokens are cached per resource and refreshed
- * before `exp` minus a 30s skew, so an expired bearer is never sent; a non-2xx token response is an error (not a
- * refusal — a refusal is only the console's 403).
+ * before `exp` minus a 30s skew, so an expired bearer is never sent. A non-2xx token response is an error (not a
+ * refusal — a refusal is only the console's 403), and so is a 2xx one without a positive numeric `expires_in`: the
+ * realm always sends it (B1), so its absence is a contract violation, not a token to cache for zero seconds.
  */
 export class RealmTokenClient
 {
@@ -32,6 +33,7 @@ export class RealmTokenClient
     private static readonly OkStatus = 200
     private static readonly ExchangeFailed = 'RealmTokenClient: token exchange failed with status '
     private static readonly NoAccessToken = 'RealmTokenClient: token response carried no access_token'
+    private static readonly NoExpiresIn = 'RealmTokenClient: token response carried no valid expires_in'
 
     private readonly cache = new Map<string, CachedToken>()
     private readonly transport: IHttpTransport
@@ -74,14 +76,19 @@ export class RealmTokenClient
         {
             throw new Error(R.ExchangeFailed + response.Status)
         }
-        const body = response.Body as { access_token?: unknown; expires_in?: unknown }
-        if (typeof body.access_token !== 'string' || body.access_token.length === 0)
+        const body = response.Body as Record<string, unknown>
+        const token = body[R.AccessTokenField]
+        if (typeof token !== 'string' || token.length === 0)
         {
             throw new Error(R.NoAccessToken)
         }
-        const expiresIn = typeof body.expires_in === 'number' ? body.expires_in : 0
+        const expiresIn = body[R.ExpiresInField]
+        if (typeof expiresIn !== 'number' || !Number.isFinite(expiresIn) || expiresIn <= 0)
+        {
+            throw new Error(R.NoExpiresIn)
+        }
         const refreshAt = nowMillis + Math.max(expiresIn - R.RefreshSkewSeconds, 0) * R.MsPerSecond
-        this.cache.set(resource, new CachedToken(body.access_token, refreshAt))
-        return body.access_token
+        this.cache.set(resource, new CachedToken(token, refreshAt))
+        return token
     }
 }
