@@ -1,6 +1,6 @@
 # pragmatic-automation-client
 
-The coordinator's **`act` core** and the **`pragmatic-act` CLI** (agentic-identities Lanes B3 + D).
+The coordinator's **`act` core**, the **`pragmatic-act` CLI** and the **`pragmatic-act-mcp` MCP server** (agentic-identities Lanes B3 + D + E).
 
 The core:
 
@@ -17,8 +17,11 @@ no retry); a 202 is *queued*; a 401 or other failure is a thrown error. A queued
 byte-identical bodies, so the server's digest matches.
 
 The **`pragmatic-act` CLI** (`bin`) is a thin face over the core — usable by the coordinator, a human operator or CI.
-Its guide, config, grammar, outcome JSON and exit codes are in [`docs/pragmatic-act.md`](docs/pragmatic-act.md). The
-MCP adapter (Lane E) will be a second thin face over the same core.
+Its guide, config, grammar, outcome JSON and exit codes are in [`docs/pragmatic-act.md`](docs/pragmatic-act.md).
+
+The **`pragmatic-act-mcp`** bin is a second thin face over the same core: a stdio MCP server exposing `list_actions`,
+`invoke` and `get_approval`. Registration, tools and flows are in
+[`docs/pragmatic-act-mcp.md`](docs/pragmatic-act-mcp.md).
 
 ## Public surface
 
@@ -28,7 +31,7 @@ MCP adapter (Lane E) will be a second thin face over the same core.
 
 **`act`:** `ActConfig` (+ `ActConfigError`, `ConsoleProfile`, `ConsoleKind`), `OidcDiscovery`, `ActionCatalogue` /
 `CatalogueAction` / `AutomationLevel`, `ActionRequest`, `ActUsageError`, `ApprovalWatcher` / `ApprovalView` /
-`ApprovalState`, `ActRunner` (the one core), `ActOutcome` / `OutcomeKind`, and the CLI face `ActCli` / `ExitCode`.
+`ApprovalState`, `ActRunner` (the one core), `ActOutcome` / `OutcomeKind`, the CLI face `ActCli` / `ExitCode`, and the MCP face `ActMcpServer` / `ToolResult`.
 
 ## Develop
 
