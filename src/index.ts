@@ -15,3 +15,4 @@ export { OidcDiscovery, type DiscoveryResponse, type DiscoveryFetch } from './ac
 export { ActionCatalogue, CatalogueAction, AutomationLevel } from './act/action-catalogue.js'
 export { ActionRequest } from './act/action-request.js'
 export { ActUsageError } from './act/act-usage-error.js'
+export { ApprovalWatcher, ApprovalView, ApprovalState } from './act/approval-watcher.js'
