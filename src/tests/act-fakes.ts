@@ -24,8 +24,9 @@ interface StoredApproval
  * A realm (B1-mirror assertion + service-token mint) and a console that gates a Supervised action exactly as C1 does,
  * plus an Autonomous action that executes straight through and a None action the core refuses locally (so the console
  * never sees it). The honest chain — a real `RealmTokenVerifier` over the realm fake — is shared by the CLI e2e test
- * and the MCP adapter test. A leak variant mints a fixed sentinel bearer so a leaked token would surface. This file
- * lives under `src/tests`, which the build excludes, so it is never shipped.
+ * and the MCP adapter test. The console records the exact bearer it received (`LastBearer`) so a leak test can assert
+ * the real minted token never surfaces, and the Autonomous action echoes the request body so an executed response can
+ * carry caller content. This file lives under `src/tests`, which the build excludes, so it is never shipped.
  */
 export class ActStack
 {
@@ -33,7 +34,6 @@ export class ActStack
     public static readonly SupervisedAction = 'platform.tenants.suspend'
     public static readonly AutonomousAction = 'platform.cache.purge'
     public static readonly NoneAction = 'platform.tenants.delete'
-    public static readonly SentinelToken = 'SENTINEL-TOKEN-7f3a'
 
     private static readonly ClientId = 'coordinator'
     private static readonly Resource = 'pragmatic-platform-admin'
@@ -43,7 +43,9 @@ export class ActStack
     private static readonly DeletePath = '/api/tenants/t1/delete'
     private static readonly ActionsPath = '/api/automation/actions'
     private static readonly ApprovalsPrefix = '/api/automation/approvals/'
+    private static readonly EchoField = 'echo'
     private static readonly ConsoleUrl = 'https://admin.pragmatic-tech.ai'
+    private static readonly SecondConsoleUrl = 'https://ledger.pragmatic-tech.ai'
     private static readonly PostMethod = 'POST'
     private static readonly GetMethod = 'GET'
     private static readonly BearerPrefix = 'bearer '
@@ -60,6 +62,7 @@ export class ActStack
     }
 
     public LastApprovalId = ''
+    public LastBearer = ''
     public MutatingCalls = 0
     private approval: StoredApproval | undefined
 
@@ -73,26 +76,35 @@ export class ActStack
     {
     }
 
-    /** Start the realm + console; pass `leakToken` to mint a fixed sentinel bearer (the real verifier then rejects it with 401). */
-    public static async Start(leakToken?: string): Promise<ActStack>
+    /** Start the realm + console over the honest chain (real `RealmTokenVerifier` over the realm fake). */
+    public static async Start(): Promise<ActStack>
     {
         const S = ActStack
         const realm = await FakeOidcIdp.Create(S.Issuer)
         const signer = await LocalEcSigner.Create()
         let stack: ActStack
-        const realmServer = await S.StartRealm(realm, signer, leakToken)
+        const realmServer = await S.StartRealm(realm, signer)
         const consoleServer = createServer((req, res) => stack.Route(req, res, S.Verifier(realm)))
         await S.Listen(consoleServer)
         stack = new ActStack(signer, S.Issuer, S.UrlOf(realmServer) + '/token', S.UrlOf(consoleServer), realmServer, consoleServer)
         return stack
     }
 
-    /** An `ActRunner` over this stack: the real credential/transport client and a test clock, so no wait ever sleeps. */
-    public Runner(): ActRunner
+    /**
+     * An `ActRunner` over this stack: the real credential/transport client and a test clock, so no wait ever sleeps.
+     * `secondConsole`, when given, adds a second configured console (its own name, same backend) so a filtered
+     * `list_actions` can be proven to scope the `consoles` listing to the requested console.
+     */
+    public Runner(secondConsole?: string): ActRunner
     {
         const S = ActStack
         const profile = new ConsoleProfile(S.ConsoleName, ConsoleKind.Platform, this.consoleBaseUrl, S.Resource, this.issuer, S.ClientId, S.ConsoleUrl)
-        const config = new ActConfig(new KmsSettings('p', 'l', 'r', 'k', '1', 'C:/x/key.json'), new Map([[S.ConsoleName, profile]]))
+        const consoles = new Map([[S.ConsoleName, profile]])
+        if (secondConsole !== undefined)
+        {
+            consoles.set(secondConsole, new ConsoleProfile(secondConsole, ConsoleKind.Platform, this.consoleBaseUrl, S.Resource, this.issuer, S.ClientId, S.SecondConsoleUrl))
+        }
+        const config = new ActConfig(new KmsSettings('p', 'l', 'r', 'k', '1', 'C:/x/key.json'), consoles)
         const client = new AutomationClient(this.signer, S.ClientId, this.issuer, this.tokenEndpoint, new ConsoleClient(this.consoleBaseUrl))
         let ms = 0
         const watcherFor = (read: (path: string) => Promise<unknown>): ApprovalWatcher =>
@@ -125,6 +137,7 @@ export class ActStack
         {
             const header = req.headers.authorization
             const bearer = typeof header === 'string' && header.toLowerCase().startsWith(S.BearerPrefix) ? header.slice(S.BearerPrefix.length) : ''
+            this.LastBearer = bearer
             const principal = await verifier.Verify(bearer)
             if (principal === undefined)
             {
@@ -149,7 +162,7 @@ export class ActStack
             }
             if (req.method === S.PostMethod && url === S.PurgePath)
             {
-                this.Purge(res)
+                this.Purge(res, body)
                 return
             }
             if (req.method === S.PostMethod && url === S.DeletePath)
@@ -161,11 +174,13 @@ export class ActStack
         })
     }
 
-    /** An Autonomous action: executes straight through, with no approval. */
-    private Purge(res: ServerResponse): void
+    /** An Autonomous action: executes straight through (no approval), echoing the caller's body in the response. */
+    private Purge(res: ServerResponse, body: Buffer): void
     {
+        const S = ActStack
         this.MutatingCalls += 1
-        ActStack.Json(res, 200, { applied: true, actor: 'agent:' + ActStack.ClientId })
+        const echo = body.length > 0 ? JSON.parse(body.toString('utf8')) : undefined
+        S.Json(res, 200, { applied: true, actor: 'agent:' + S.ClientId, [S.EchoField]: echo })
     }
 
     /** A None action the core refuses locally; the console must never see it — if it does, the counter proves the leak. */
@@ -240,7 +255,7 @@ export class ActStack
         S.Json(res, 200, { applied: true, actor: 'agent:' + S.ClientId })
     }
 
-    private static async StartRealm(realm: FakeOidcIdp, signer: LocalEcSigner, leakToken: string | undefined): Promise<Server>
+    private static async StartRealm(realm: FakeOidcIdp, signer: LocalEcSigner): Promise<Server>
     {
         const S = ActStack
         const verifier = new B1AssertionMirror(signer.PublicJwk, S.ClientId, S.Issuer, () => new Date())
@@ -256,7 +271,7 @@ export class ActStack
                     return
                 }
                 const resource = form.get('resource') ?? ''
-                const token = leakToken ?? await realm.MintIdToken({
+                const token = await realm.MintIdToken({
                     sub: 'service:' + S.ClientId,
                     aud: resource,
                     azp: S.ClientId,

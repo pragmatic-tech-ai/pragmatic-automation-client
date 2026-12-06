@@ -7,33 +7,61 @@ import type { ActRunner } from '../../act/act-runner.js'
 import { ActMcpServer } from '../act-mcp-server.js'
 import { ActStack } from '../../tests/act-fakes.js'
 
-const SentinelBody = { code: 'SENTINEL-BODY-91c2' }
-
-async function Connect(runner: ActRunner): Promise<Client>
+/** The wiring and assertion helpers for the MCP tests, kept as a class so the test module declares no free functions or data. */
+class McpTestHarness
 {
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
-    await new ActMcpServer(runner).Start(serverTransport)
-    const client = new Client({ name: 'test', version: '0' })
-    await client.connect(clientTransport)
-    return client
-}
+    public static readonly SentinelBody = { code: 'SENTINEL-BODY-91c2' }
+    public static readonly SentinelBodyMarker = 'SENTINEL-BODY-91c2'
+    public static readonly SentinelTokenControl = 'SENTINEL-TOKEN-7f3a'
 
-async function Call(client: Client, name: string, args: Record<string, unknown>): Promise<CallToolResult>
-{
-    return await client.callTool({ name, arguments: args }) as CallToolResult
-}
+    private static readonly ClientName = 'test'
+    private static readonly ClientVersion = '0'
+    private static readonly ExecutedKind = 'executed'
+    private static readonly KindField = 'kind'
+    private static readonly BodyField = 'body'
 
-function Structured(result: CallToolResult): Record<string, unknown>
-{
-    assert.notEqual(result.isError, true)
-    return result.structuredContent as Record<string, unknown>
-}
+    /** An MCP `Client` connected to an `ActMcpServer` over an in-memory transport pair. */
+    public static async Connect(runner: ActRunner): Promise<Client>
+    {
+        const H = McpTestHarness
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+        await new ActMcpServer(runner).Start(serverTransport)
+        const client = new Client({ name: H.ClientName, version: H.ClientVersion })
+        await client.connect(clientTransport)
+        return client
+    }
 
-function ErrorText(result: CallToolResult): string
-{
-    assert.equal(result.isError, true)
-    const first = (result.content as { type: string, text: string }[])[0]
-    return first.text
+    /** Call a tool, pinning the result to `CallToolResult` (callTool's default return is a broader compatibility union). */
+    public static async Call(client: Client, name: string, args: Record<string, unknown>): Promise<CallToolResult>
+    {
+        return await client.callTool({ name, arguments: args }) as CallToolResult
+    }
+
+    /** The structured document of a success result (asserts it is not an error). */
+    public static Structured(result: CallToolResult): Record<string, unknown>
+    {
+        assert.notEqual(result.isError, true)
+        return result.structuredContent as Record<string, unknown>
+    }
+
+    /** The text of an error result (asserts it is an error). */
+    public static ErrorText(result: CallToolResult): string
+    {
+        assert.equal(result.isError, true)
+        return (result.content as { type: string, text: string }[])[0].text
+    }
+
+    /** True when the structured outcome's kind is `executed`. */
+    public static IsExecuted(structured: Record<string, unknown>): boolean
+    {
+        return structured[McpTestHarness.KindField] === McpTestHarness.ExecutedKind
+    }
+
+    /** The outcome document with its `body` dropped — the part of an executed result that may NOT carry caller content. */
+    public static WithoutBody(structured: Record<string, unknown>): Record<string, unknown>
+    {
+        return { ...structured, [McpTestHarness.BodyField]: undefined }
+    }
 }
 
 test('tools/list returns exactly the three tools with their input schemas', async () =>
@@ -41,7 +69,7 @@ test('tools/list returns exactly the three tools with their input schemas', asyn
     const stack = await ActStack.Start()
     try
     {
-        const client = await Connect(stack.Runner())
+        const client = await McpTestHarness.Connect(stack.Runner())
         const listed = await client.listTools()
         const names = listed.tools.map(t => t.name).sort()
         assert.deepEqual(names, ['get_approval', 'invoke', 'list_actions'])
@@ -73,14 +101,14 @@ test('list_actions returns consoles, actions and errors, filtered by console and
     const stack = await ActStack.Start()
     try
     {
-        const client = await Connect(stack.Runner())
+        const client = await McpTestHarness.Connect(stack.Runner())
 
-        const all = Structured(await Call(client, 'list_actions', {}))
+        const all = McpTestHarness.Structured(await McpTestHarness.Call(client, 'list_actions', {}))
         assert.deepEqual(all.consoles, [{ name: 'platform', kind: 'platform', consoleUrl: 'https://admin.pragmatic-tech.ai' }])
         assert.equal((all.actions as unknown[]).length, 3)
         assert.deepEqual(all.errors, [])
 
-        const filtered = Structured(await Call(client, 'list_actions', { console: 'platform', query: 'suspend' }))
+        const filtered = McpTestHarness.Structured(await McpTestHarness.Call(client, 'list_actions', { console: 'platform', query: 'suspend' }))
         const actions = filtered.actions as { action: string, method: string, ceiling: string, level: string }[]
         assert.equal(actions.length, 1)
         assert.equal(actions[0].action, ActStack.SupervisedAction)
@@ -95,13 +123,38 @@ test('list_actions returns consoles, actions and errors, filtered by console and
     }
 })
 
+test('list_actions scopes the consoles listing to the requested console', async () =>
+{
+    const stack = await ActStack.Start()
+    try
+    {
+        const client = await McpTestHarness.Connect(stack.Runner('secondary'))
+
+        const all = McpTestHarness.Structured(await McpTestHarness.Call(client, 'list_actions', {}))
+        const allConsoles = (all.consoles as { name: string }[]).map(c => c.name).sort()
+        assert.deepEqual(allConsoles, ['platform', 'secondary'])
+
+        const filtered = McpTestHarness.Structured(await McpTestHarness.Call(client, 'list_actions', { console: 'platform' }))
+        const filteredConsoles = filtered.consoles as { name: string }[]
+        assert.equal(filteredConsoles.length, 1)
+        assert.equal(filteredConsoles[0].name, 'platform')
+        assert.ok((filtered.actions as { console: string }[]).every(a => a.console === 'platform'), 'actions stay scoped too')
+
+        await client.close()
+    }
+    finally
+    {
+        await stack.Stop()
+    }
+})
+
 test('invoke on an Autonomous action executes', async () =>
 {
     const stack = await ActStack.Start()
     try
     {
-        const client = await Connect(stack.Runner())
-        const result = Structured(await Call(client, 'invoke', { console: 'platform', action: ActStack.AutonomousAction }))
+        const client = await McpTestHarness.Connect(stack.Runner())
+        const result = McpTestHarness.Structured(await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: ActStack.AutonomousAction }))
         assert.equal(result.kind, 'executed')
         assert.equal(result.local, false)
         assert.deepEqual(result.body, { applied: true, actor: 'agent:coordinator' })
@@ -118,9 +171,9 @@ test('invoke on a local None refuses without any console call', async () =>
     const stack = await ActStack.Start()
     try
     {
-        const client = await Connect(stack.Runner())
+        const client = await McpTestHarness.Connect(stack.Runner())
         const before = stack.MutatingCalls
-        const result = Structured(await Call(client, 'invoke', { console: 'platform', action: ActStack.NoneAction, params: { id: 't1' } }))
+        const result = McpTestHarness.Structured(await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: ActStack.NoneAction, params: { id: 't1' } }))
         assert.equal(result.kind, 'refused')
         assert.equal(result.local, true)
         assert.equal(result.ceiling, 'none')
@@ -138,23 +191,23 @@ test('supervised: queue, approve, redeem a reordered body executes once, then a 
     const stack = await ActStack.Start()
     try
     {
-        const client = await Connect(stack.Runner())
+        const client = await McpTestHarness.Connect(stack.Runner())
 
-        const queued = Structured(await Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' }, body: { reason: 'cleanup', force: true } }))
+        const queued = McpTestHarness.Structured(await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' }, body: { reason: 'cleanup', force: true } }))
         assert.equal(queued.kind, 'queued')
         const approval = queued.approval as { id: string }
         const next = queued.next as string
         assert.ok(next.includes(approval.id), 'next carries the approval id')
 
-        const view = Structured(await Call(client, 'get_approval', { console: 'platform', approval_id: approval.id }))
+        const view = McpTestHarness.Structured(await McpTestHarness.Call(client, 'get_approval', { console: 'platform', approval_id: approval.id }))
         assert.equal('preview' in view, false)
         assert.equal(view.id, approval.id)
 
-        const redeemed = Structured(await Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' }, body: { force: true, reason: 'cleanup' }, approval_id: approval.id }))
+        const redeemed = McpTestHarness.Structured(await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' }, body: { force: true, reason: 'cleanup' }, approval_id: approval.id }))
         assert.equal(redeemed.kind, 'executed')
         assert.deepEqual(redeemed.body, { applied: true, actor: 'agent:coordinator' })
 
-        const again = Structured(await Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' }, body: { reason: 'cleanup', force: true }, approval_id: approval.id }))
+        const again = McpTestHarness.Structured(await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' }, body: { reason: 'cleanup', force: true }, approval_id: approval.id }))
         assert.equal(again.kind, 'conflict')
         assert.equal(again.reason, 'used')
 
@@ -171,22 +224,22 @@ test('bad args surface as isError and make no mutating call', async () =>
     const stack = await ActStack.Start()
     try
     {
-        const client = await Connect(stack.Runner())
+        const client = await McpTestHarness.Connect(stack.Runner())
         const before = stack.MutatingCalls
 
-        const badParam = await Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 123 } })
+        const badParam = await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 123 } })
         assert.equal(badParam.isError, true)
 
-        const badBody = await Call(client, 'invoke', { console: 'platform', action: ActStack.AutonomousAction, body: 'not-an-object' })
+        const badBody = await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: ActStack.AutonomousAction, body: 'not-an-object' })
         assert.equal(badBody.isError, true)
 
-        const unknownConsole = ErrorText(await Call(client, 'invoke', { console: 'ghost', action: ActStack.AutonomousAction }))
+        const unknownConsole = McpTestHarness.ErrorText(await McpTestHarness.Call(client, 'invoke', { console: 'ghost', action: ActStack.AutonomousAction }))
         assert.ok(unknownConsole.includes('ghost'), 'names the unknown console')
 
-        const unknownAction = ErrorText(await Call(client, 'invoke', { console: 'platform', action: 'platform.tenants.frobnicate' }))
+        const unknownAction = McpTestHarness.ErrorText(await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: 'platform.tenants.frobnicate' }))
         assert.ok(unknownAction.includes('platform.tenants.frobnicate'), 'names the unknown action')
 
-        const missingParam = ErrorText(await Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction }))
+        const missingParam = McpTestHarness.ErrorText(await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction }))
         assert.ok(missingParam.includes('id'), 'names the missing param')
 
         assert.equal(stack.MutatingCalls, before)
@@ -198,9 +251,10 @@ test('bad args surface as isError and make no mutating call', async () =>
     }
 })
 
-test('no path leaks the bearer token or a request body into tool errors or stderr', async () =>
+test('the sentinel body appears only in an executed response, and the real bearer never surfaces, across success, queued and error paths', async () =>
 {
-    const stack = await ActStack.Start(ActStack.SentinelToken)
+    const H = McpTestHarness
+    const stack = await ActStack.Start()
     const original = process.stderr.write.bind(process.stderr)
     let captured = ''
     process.stderr.write = ((chunk: string | Uint8Array): boolean =>
@@ -208,34 +262,55 @@ test('no path leaks the bearer token or a request body into tool errors or stder
         captured += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
         return true
     }) as typeof process.stderr.write
-    const texts: string[] = []
+
+    const executedBodies: string[] = []
+    const everywhereElse: string[] = []
+    let bearer = ''
     try
     {
-        const client = await Connect(stack.Runner())
-        const calls: { name: string, args: Record<string, unknown> }[] = [
-            { name: 'list_actions', args: {} },
-            { name: 'invoke', args: { console: 'platform', action: ActStack.AutonomousAction, body: SentinelBody } },
-            { name: 'invoke', args: { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' }, body: SentinelBody } },
-            { name: 'invoke', args: { console: 'ghost', action: ActStack.AutonomousAction, body: SentinelBody } },
-            { name: 'get_approval', args: { console: 'platform', approval_id: 'ap_whatever' } },
-        ]
-        for (const call of calls)
+        const client = await H.Connect(stack.Runner())
+
+        const executed = await H.Call(client, 'invoke', { console: 'platform', action: ActStack.AutonomousAction, body: H.SentinelBody })
+        const queued = await H.Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' }, body: H.SentinelBody })
+        const approvalId = (H.Structured(queued).approval as { id: string }).id
+        const view = await H.Call(client, 'get_approval', { console: 'platform', approval_id: approvalId })
+        const redeemed = await H.Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' }, body: H.SentinelBody, approval_id: approvalId })
+        const errored = await H.Call(client, 'invoke', { console: 'ghost', action: ActStack.AutonomousAction, body: H.SentinelBody })
+
+        for (const result of [executed, queued, view, redeemed, errored])
         {
-            const result = await Call(client, call.name, call.args)
             if (result.isError === true)
             {
-                texts.push((result.content as { text: string }[]).map(c => c.text).join('\n'))
+                everywhereElse.push(H.ErrorText(result))
+                continue
+            }
+            const structured = H.Structured(result)
+            if (H.IsExecuted(structured))
+            {
+                executedBodies.push(JSON.stringify(structured.body ?? null))
+                everywhereElse.push(JSON.stringify(H.WithoutBody(structured)))
+            }
+            else
+            {
+                everywhereElse.push(JSON.stringify(structured))
             }
         }
+
+        bearer = stack.LastBearer
         await client.close()
     }
     finally
     {
         process.stderr.write = original
     }
-    const haystack = texts.join('\n') + '\n' + captured
-    assert.equal(haystack.includes(ActStack.SentinelToken), false, 'the bearer token never appears in an error or on stderr')
-    assert.equal(haystack.includes('SENTINEL-BODY-91c2'), false, 'the request body never appears in an error or on stderr')
-    assert.ok(texts.length > 0, 'the leak stack drove at least one error path')
     await stack.Stop()
+
+    const forbidden = everywhereElse.join('\n') + '\n' + captured
+    const everything = forbidden + '\n' + executedBodies.join('\n')
+
+    assert.ok(executedBodies.some(b => b.includes(H.SentinelBodyMarker)), 'the executed response carried the sentinel body (the allowed carve-out)')
+    assert.equal(forbidden.includes(H.SentinelBodyMarker), false, 'the sentinel body appears nowhere but an executed body — not in queued/error structured output nor stderr')
+    assert.ok(bearer.length > 0 && bearer.includes('.'), 'captured the real minted JWT bearer from the console')
+    assert.equal(everything.includes(bearer), false, 'the real minted bearer never surfaces in any tool result or stderr')
+    assert.equal(everything.includes(H.SentinelTokenControl), false, 'negative control: the literal sentinel token appears nowhere')
 })
