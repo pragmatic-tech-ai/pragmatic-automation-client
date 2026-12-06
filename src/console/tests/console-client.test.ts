@@ -4,17 +4,28 @@ import { createServer, type Server, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { RealmTokenVerifier } from '@pragmatic-tech-ai/pragmatic-identity-source-oidc'
 import { FakeOidcIdp, FakeOidcHttpClient } from '@pragmatic-tech-ai/pragmatic-identity-source-oidc/testing'
-import { ConsoleClient, ConsoleAuthError } from '../console-client.js'
-import { InvokeResult } from '../invoke-result.js'
+import { ConsoleClient, ConsoleAuthError, ConsoleCallError } from '../console-client.js'
+import { InvokeResult, InvokeKind } from '../invoke-result.js'
 
 const ConsoleResource = 'pragmatic-platform-admin'
 const ClientId = 'coordinator'
 const Bearer = 'service-token'
 
-/** A console whose routes answer a 200, a 403 automation_forbidden, or a 401, and which records the bearer it saw. */
+/** Encode a JSON value to the pre-serialised request-body bytes the client now sends. */
+function Bytes(value: unknown): Uint8Array
+{
+    return Buffer.from(JSON.stringify(value))
+}
+
+/**
+ * A console whose routes answer a 200, a 403 automation_forbidden (optionally with a reason), a 202 queued, a 202 with
+ * no approval id, a 409 approval_conflict, or a 401; it records the bearer, the approval header and the raw body bytes.
+ */
 class FakeConsole
 {
     public LastAuthorization: string | undefined
+    public LastApproval: string | undefined
+    public LastBody: Buffer = Buffer.alloc(0)
 
     private constructor(private readonly server: Server)
     {
@@ -25,22 +36,53 @@ class FakeConsole
         let fake: FakeConsole
         const server = createServer((req, res) =>
         {
-            fake.LastAuthorization = FakeConsole.Header(req)
-            res.setHeader('content-type', 'application/json')
-            if (req.url === '/ok')
+            const chunks: Buffer[] = []
+            req.on('data', chunk => chunks.push(chunk as Buffer))
+            req.on('end', () =>
             {
-                res.statusCode = 200
-                res.end(JSON.stringify({ applied: true }))
-                return
-            }
-            if (req.url === '/forbidden')
-            {
-                res.statusCode = 403
-                res.end(JSON.stringify({ error: 'automation_forbidden', action: 'platform-admin:tenant.delete', ceiling: 'none' }))
-                return
-            }
-            res.statusCode = 401
-            res.end(JSON.stringify({ error: 'invalid_token' }))
+                fake.LastAuthorization = FakeConsole.Header(req, 'authorization')
+                fake.LastApproval = FakeConsole.Header(req, 'pragmatic-approval')
+                fake.LastBody = Buffer.concat(chunks)
+                res.setHeader('content-type', 'application/json')
+                if (req.url === '/ok')
+                {
+                    res.statusCode = 200
+                    res.end(JSON.stringify({ applied: true }))
+                    return
+                }
+                if (req.url === '/forbidden')
+                {
+                    res.statusCode = 403
+                    res.end(JSON.stringify({ error: 'automation_forbidden', action: 'platform-admin:tenant.delete', ceiling: 'none' }))
+                    return
+                }
+                if (req.url === '/forbidden-setting')
+                {
+                    res.statusCode = 403
+                    res.end(JSON.stringify({ error: 'automation_forbidden', action: 'platform.tenants.suspend', ceiling: 'supervised', reason: 'setting' }))
+                    return
+                }
+                if (req.url === '/queued')
+                {
+                    res.statusCode = 202
+                    res.end(JSON.stringify({ approval: { id: 'ap_123', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z' } }))
+                    return
+                }
+                if (req.url === '/queued-bad')
+                {
+                    res.statusCode = 202
+                    res.end(JSON.stringify({ approval: { status: 'pending', action: 'platform.tenants.suspend' } }))
+                    return
+                }
+                if (req.url === '/conflict')
+                {
+                    res.statusCode = 409
+                    res.end(JSON.stringify({ error: 'approval_conflict', reason: 'digest' }))
+                    return
+                }
+                res.statusCode = 401
+                res.end(JSON.stringify({ error: 'invalid_token' }))
+            })
         })
         await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
         fake = new FakeConsole(server)
@@ -57,9 +99,9 @@ class FakeConsole
         await new Promise<void>(resolve => this.server.close(() => resolve()))
     }
 
-    private static Header(req: IncomingMessage): string | undefined
+    private static Header(req: IncomingMessage, name: string): string | undefined
     {
-        const header = req.headers.authorization
+        const header = req.headers[name]
         return Array.isArray(header) ? header[0] : header
     }
 }
@@ -69,8 +111,9 @@ test('a 2xx route yields an un-refused result with the body surfaced', async () 
     const console = await FakeConsole.Start()
     try
     {
-        const result = await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/ok', { name: 'x' }, Bearer)
+        const result = await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/ok', Bytes({ name: 'x' }), Bearer)
 
+        assert.equal(result.Kind, InvokeKind.Ok)
         assert.equal(result.Status, 200)
         assert.equal(result.Refused, false)
         assert.deepEqual(result.Body, { applied: true })
@@ -86,12 +129,85 @@ test('a 403 automation_forbidden is a refused result carrying the action and cei
     const console = await FakeConsole.Start()
     try
     {
-        const result = await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/forbidden', {}, Bearer)
+        const result = await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/forbidden', undefined, Bearer)
 
+        assert.equal(result.Kind, InvokeKind.Refused)
         assert.equal(result.Refused, true)
         assert.equal(result.Status, 403)
         assert.equal(result.ActionId, 'platform-admin:tenant.delete')
         assert.equal(result.Ceiling, 'none')
+    }
+    finally
+    {
+        await console.Stop()
+    }
+})
+
+test('a 403 automation_forbidden with a reason surfaces Kind refused and the reason', async () =>
+{
+    const console = await FakeConsole.Start()
+    try
+    {
+        const result = await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/forbidden-setting', undefined, Bearer)
+
+        assert.equal(result.Kind, InvokeKind.Refused)
+        assert.equal(result.Refused, true)
+        assert.equal(result.Reason, 'setting')
+        assert.equal(result.Ceiling, 'supervised')
+    }
+    finally
+    {
+        await console.Stop()
+    }
+})
+
+test('a 202 with an approval is a queued result, not success, with the approval parsed', async () =>
+{
+    const console = await FakeConsole.Start()
+    try
+    {
+        const result = await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/queued', undefined, Bearer)
+
+        assert.equal(result.Kind, InvokeKind.Queued)
+        assert.equal(result.Refused, false)
+        assert.equal(result.Status, 202)
+        assert.notEqual(result.Approval, undefined)
+        assert.equal(result.Approval?.Id, 'ap_123')
+        assert.equal(result.Approval?.ActionId, 'platform.tenants.suspend')
+        assert.equal(result.Approval?.Status, 'pending')
+        assert.equal(result.Approval?.ExpiresAt.toISOString(), '2026-12-13T00:00:00.000Z')
+    }
+    finally
+    {
+        await console.Stop()
+    }
+})
+
+test('a 202 whose body carries no approval id is a ConsoleCallError, never a queued success', async () =>
+{
+    const console = await FakeConsole.Start()
+    try
+    {
+        const client = new ConsoleClient(console.BaseUrl())
+        await assert.rejects(() => client.Invoke('POST', '/queued-bad', undefined, Bearer), ConsoleCallError)
+    }
+    finally
+    {
+        await console.Stop()
+    }
+})
+
+test('a 409 approval_conflict is a conflict result carrying the reason', async () =>
+{
+    const console = await FakeConsole.Start()
+    try
+    {
+        const result = await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/conflict', undefined, Bearer, 'ap_123')
+
+        assert.equal(result.Kind, InvokeKind.Conflict)
+        assert.equal(result.Refused, false)
+        assert.equal(result.Status, 409)
+        assert.equal(result.Reason, 'digest')
     }
     finally
     {
@@ -105,7 +221,7 @@ test('a 401 is thrown as a ConsoleAuthError, never a refusal', async () =>
     try
     {
         const client = new ConsoleClient(console.BaseUrl())
-        await assert.rejects(() => client.Invoke('POST', '/anything', {}, Bearer), ConsoleAuthError)
+        await assert.rejects(() => client.Invoke('POST', '/anything', undefined, Bearer), ConsoleAuthError)
     }
     finally
     {
@@ -118,9 +234,55 @@ test('the bearer is sent on the authorization header', async () =>
     const console = await FakeConsole.Start()
     try
     {
-        await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/ok', {}, Bearer)
+        await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/ok', undefined, Bearer)
 
         assert.equal(console.LastAuthorization, 'Bearer ' + Bearer)
+    }
+    finally
+    {
+        await console.Stop()
+    }
+})
+
+test('an approval id is sent on the Pragmatic-Approval header', async () =>
+{
+    const console = await FakeConsole.Start()
+    try
+    {
+        await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/ok', undefined, Bearer, 'ap_789')
+
+        assert.equal(console.LastApproval, 'ap_789')
+    }
+    finally
+    {
+        await console.Stop()
+    }
+})
+
+test('no approval id means no Pragmatic-Approval header', async () =>
+{
+    const console = await FakeConsole.Start()
+    try
+    {
+        await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/ok', undefined, Bearer)
+
+        assert.equal(console.LastApproval, undefined)
+    }
+    finally
+    {
+        await console.Stop()
+    }
+})
+
+test('the body bytes are sent verbatim to the console', async () =>
+{
+    const console = await FakeConsole.Start()
+    try
+    {
+        const body = Buffer.from('{"code":"xyz","n":1}')
+        await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/ok', body, Bearer)
+
+        assert.equal(Buffer.compare(console.LastBody, body), 0)
     }
     finally
     {
@@ -160,11 +322,13 @@ test('a service token in B1 issued shape verifies under B2 RealmTokenVerifier (c
     assert.deepEqual(principal?.Roles.RolesOf(ConsoleResource), ['operator.full'])
 })
 
-test('InvokeResult.RefusedBy reads action and ceiling from the automation_forbidden body', () =>
+test('InvokeResult.RefusedBy reads action, ceiling and reason from the automation_forbidden body', () =>
 {
-    const result = InvokeResult.RefusedBy(403, { error: 'automation_forbidden', action: 'a:b', ceiling: 'none' })
+    const result = InvokeResult.RefusedBy(403, { error: 'automation_forbidden', action: 'a:b', ceiling: 'none', reason: 'ceiling' })
 
+    assert.equal(result.Kind, InvokeKind.Refused)
     assert.equal(result.Refused, true)
     assert.equal(result.ActionId, 'a:b')
     assert.equal(result.Ceiling, 'none')
+    assert.equal(result.Reason, 'ceiling')
 })

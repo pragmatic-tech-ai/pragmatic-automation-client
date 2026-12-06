@@ -13,6 +13,7 @@ const ClientId = 'coordinator'
 const Resource = 'pragmatic-platform-admin'
 const AutonomousPath = '/tenants/apply'
 const NonePath = '/tenants/delete'
+const ActionsPath = '/api/automation/actions'
 const NoneActionId = 'platform-admin:tenant.delete'
 
 /** The whole hermetic stack: a realm (assertion check + service-token mint) and a console (bearer verify + ceiling). */
@@ -100,6 +101,11 @@ class CredentialChainStack
                     CredentialChainStack.Json(res, 401, { error: 'invalid_token' })
                     return
                 }
+                if (req.url === ActionsPath)
+                {
+                    CredentialChainStack.Json(res, 200, { actions: [{ action: NoneActionId, method: 'POST', pattern: NonePath, ceiling: 'none', level: 'none' }] })
+                    return
+                }
                 if (req.url === AutonomousPath)
                 {
                     CredentialChainStack.Json(res, 200, { applied: true, actor: 'agent:' + ClientId })
@@ -154,11 +160,30 @@ test('an Autonomous action runs the whole chain and executes (2xx, not refused)'
         const client = new AutomationClient(
             stack.Signer, ClientId, stack.Issuer, stack.TokenEndpoint, new ConsoleClient(stack.ConsoleBaseUrl))
 
-        const result = await client.Invoke(Resource, 'POST', AutonomousPath, { name: 'acme' })
+        const result = await client.Invoke(Resource, 'POST', AutonomousPath, Buffer.from(JSON.stringify({ name: 'acme' })))
 
         assert.equal(result.Refused, false)
         assert.equal(result.Status, 200)
         assert.deepEqual(result.Body, { applied: true, actor: 'agent:coordinator' })
+    }
+    finally
+    {
+        await stack.Stop()
+    }
+})
+
+test('Get reads the catalogue through the whole credential chain (bearer acquired, parsed body returned)', async () =>
+{
+    const stack = await CredentialChainStack.Start()
+    try
+    {
+        const client = new AutomationClient(
+            stack.Signer, ClientId, stack.Issuer, stack.TokenEndpoint, new ConsoleClient(stack.ConsoleBaseUrl))
+
+        const body = await client.Get(Resource, ActionsPath) as { actions: unknown[] }
+
+        assert.equal(Array.isArray(body.actions), true)
+        assert.equal(body.actions.length, 1)
     }
     finally
     {
@@ -174,7 +199,7 @@ test('a None action is refused-and-pointed by the server (403 automation_forbidd
         const client = new AutomationClient(
             stack.Signer, ClientId, stack.Issuer, stack.TokenEndpoint, new ConsoleClient(stack.ConsoleBaseUrl))
 
-        const result = await client.Invoke(Resource, 'POST', NonePath, { id: 't1' })
+        const result = await client.Invoke(Resource, 'POST', NonePath, Buffer.from(JSON.stringify({ id: 't1' })))
 
         assert.equal(result.Refused, true)
         assert.equal(result.Status, 403)

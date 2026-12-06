@@ -1,0 +1,311 @@
+import { parseArgs } from 'node:util'
+import { ActConfig, ActConfigError } from '../act/act-config.js'
+import { ActUsageError } from '../act/act-usage-error.js'
+import { ConsoleAuthError } from '../console/console-client.js'
+import type { ActRunner, InvokeOptions } from '../act/act-runner.js'
+import { ActOutcome, OutcomeKind } from '../act/act-outcome.js'
+import { ExitCode } from './exit-code.js'
+
+/** The side effects the CLI needs, injected so the core stays pure and the tests capture output in memory. */
+export interface ActCliIo
+{
+    Stdout(text: string): void
+    Stderr(text: string): void
+    ReadStdin(): Promise<Uint8Array>
+    ReadFile(path: string): Promise<Uint8Array>
+}
+
+/**
+ * The `pragmatic-act` CLI: a thin face over `ActRunner`. It parses argv with `node:util` parseArgs (no framework),
+ * resolves the config, forms the action id `<kind>.<area>.<verb>`, runs the one core, and prints exactly one JSON
+ * document — the `ActOutcome` (or the catalogue / approval view) — with a stable exit code. Bodies come only from a
+ * file or stdin (there is deliberately no `--body` flag, because a body may carry a Sensitive value). The service
+ * token, the body and the approval preview never reach stdout, stderr or an error message.
+ */
+export class ActCli
+{
+    private static readonly ProgramName = 'pragmatic-act'
+    private static readonly IdSeparator = '.'
+    private static readonly ParamSeparator = '='
+    private static readonly StdinMarker = '-'
+    private static readonly ActionsKeyword = 'actions'
+    private static readonly ApprovalKeyword = 'approval'
+    private static readonly ParamOption = 'param'
+    private static readonly BodyFileOption = 'body-file'
+    private static readonly WaitOption = 'wait'
+    private static readonly TimeoutOption = 'timeout'
+    private static readonly ApprovalOption = 'approval'
+    private static readonly ConfigOption = 'config'
+    private static readonly HelpOption = 'help'
+    private static readonly ParamFlag = '--param'
+    private static readonly BodyFileFlag = '--body-file'
+    private static readonly ApprovalFlag = '--approval'
+    private static readonly ConfigFlag = '--config'
+    private static readonly ConsoleField = 'console'
+    private static readonly ActionsField = 'actions'
+    private static readonly ActionField = 'action'
+    private static readonly MethodField = 'method'
+    private static readonly PatternField = 'pattern'
+    private static readonly CeilingField = 'ceiling'
+    private static readonly LevelField = 'level'
+    private static readonly NextField = 'next'
+    private static readonly NoteField = 'note'
+    private static readonly StdinNote = 'pipe the same body to stdin'
+    private static readonly MsPerSecond = 1000
+    private static readonly Indent = 2
+    private static readonly Newline = '\n'
+    private static readonly ErrorSeparator = ': '
+    private static readonly BadParam = 'ActCli: --param must be key=value: '
+    private static readonly BadTimeout = 'ActCli: --timeout must be a positive number of seconds: '
+    private static readonly NeedArea = 'ActCli: a console, area and verb are required (see --help)'
+    private static readonly NeedApprovalId = 'ActCli: an approval id is required'
+    private static readonly NeedConsole = 'ActCli: a console is required (see --help)'
+    private static readonly Usage =
+        'pragmatic-act — act on a Pragmatic console as the coordinator identity.\n\n' +
+        'Usage:\n' +
+        '  pragmatic-act <console> <area> <verb> [--param k=v]... [--body-file <path>|-] [--wait] [--timeout <seconds>] [--approval <id>] [--config <path>]\n' +
+        '  pragmatic-act <console> actions [<query>] [--config <path>]\n' +
+        '  pragmatic-act <console> approval <id> [--config <path>]\n' +
+        '  pragmatic-act --help\n\n' +
+        'Bodies come only from --body-file <path> or --body-file - (stdin); there is no --body flag.\n' +
+        'Exit codes: 0 executed, 2 refused, 3 queued, 4 approval-refused, 5 approval-expired, 6 conflict, 64 usage, 77 auth, 1 error.\n'
+
+    private static readonly Options = {
+        [ActCli.ParamOption]: { type: 'string', multiple: true },
+        [ActCli.BodyFileOption]: { type: 'string' },
+        [ActCli.WaitOption]: { type: 'boolean' },
+        [ActCli.TimeoutOption]: { type: 'string' },
+        [ActCli.ApprovalOption]: { type: 'string' },
+        [ActCli.ConfigOption]: { type: 'string' },
+        [ActCli.HelpOption]: { type: 'boolean' },
+    } as const
+
+    public constructor(
+        private readonly runnerFor: (configPath: string) => Promise<ActRunner>,
+        private readonly io: ActCliIo,
+        private readonly env: Record<string, string | undefined>,
+        private readonly home: string)
+    {
+    }
+
+    /** Parse and run one command line, returning the process exit code. Never throws. */
+    public async Run(argv: readonly string[]): Promise<ExitCode>
+    {
+        const C = ActCli
+        let values: Record<string, unknown>
+        let positionals: string[]
+        try
+        {
+            const parsed = parseArgs({ args: [...argv], options: C.Options, allowPositionals: true, strict: true })
+            values = parsed.values as Record<string, unknown>
+            positionals = parsed.positionals
+        }
+        catch (err)
+        {
+            this.io.Stderr((err as Error).message + C.Newline)
+            return ExitCode.Usage
+        }
+        if (values[C.HelpOption] === true)
+        {
+            this.io.Stdout(C.Usage)
+            return ExitCode.Executed
+        }
+        try
+        {
+            return await this.Dispatch(values, positionals)
+        }
+        catch (err)
+        {
+            return this.Fail(err)
+        }
+    }
+
+    private async Dispatch(values: Record<string, unknown>, positionals: string[]): Promise<ExitCode>
+    {
+        const C = ActCli
+        const console = positionals[0]
+        if (console === undefined)
+        {
+            throw new ActUsageError(C.NeedConsole)
+        }
+        const configPath = (values[C.ConfigOption] as string | undefined) ?? ActConfig.DefaultPath(this.env, this.home)
+        const runner = await this.runnerFor(configPath)
+        const second = positionals[1]
+        if (second === C.ActionsKeyword)
+        {
+            return this.Actions(runner, console, positionals[2])
+        }
+        if (second === C.ApprovalKeyword)
+        {
+            return this.ApprovalView(runner, console, positionals[2])
+        }
+        return this.InvokeAction(runner, console, positionals, values)
+    }
+
+    private async Actions(runner: ActRunner, console: string, query: string | undefined): Promise<ExitCode>
+    {
+        const C = ActCli
+        const catalogue = await runner.Catalogue(console)
+        const actions = catalogue.Search(query ?? '').map(a => ({
+            [C.ActionField]: a.ActionId,
+            [C.MethodField]: a.Method,
+            [C.PatternField]: a.Pattern,
+            [C.CeilingField]: a.Ceiling,
+            [C.LevelField]: a.Level,
+        }))
+        this.Print({ [C.ConsoleField]: console, [C.ActionsField]: actions })
+        return ExitCode.Executed
+    }
+
+    private async ApprovalView(runner: ActRunner, console: string, id: string | undefined): Promise<ExitCode>
+    {
+        if (id === undefined)
+        {
+            throw new ActUsageError(ActCli.NeedApprovalId)
+        }
+        const view = await runner.Approval(console, id)
+        this.Print(view.ToJson())
+        return ExitCode.Executed
+    }
+
+    private async InvokeAction(runner: ActRunner, console: string, positionals: string[], values: Record<string, unknown>): Promise<ExitCode>
+    {
+        const C = ActCli
+        const area = positionals[1]
+        const verb = positionals[2]
+        if (area === undefined || verb === undefined)
+        {
+            throw new ActUsageError(C.NeedArea)
+        }
+        const profile = runner.Profile(console)
+        const actionId = [profile.Kind, area, verb].join(C.IdSeparator)
+        const params = C.Params(values[C.ParamOption] as string[] | undefined)
+        const body = await this.Body(values[C.BodyFileOption] as string | undefined)
+        const options: InvokeOptions = {
+            Wait: values[C.WaitOption] === true,
+            ApprovalId: values[C.ApprovalOption] as string | undefined,
+            TimeoutMs: C.Timeout(values[C.TimeoutOption] as string | undefined),
+        }
+        const outcome = await runner.Invoke(console, actionId, params, body, options)
+        const json = outcome.ToJson()
+        if (outcome.Kind === OutcomeKind.Queued)
+        {
+            this.AddNext(json, console, area, verb, values, outcome)
+        }
+        this.Print(json)
+        return C.ExitFor(outcome.Kind)
+    }
+
+    private AddNext(json: Record<string, unknown>, console: string, area: string, verb: string, values: Record<string, unknown>, outcome: ActOutcome): void
+    {
+        const C = ActCli
+        const parts = [C.ProgramName, console, area, verb]
+        for (const [key, value] of C.Params(values[C.ParamOption] as string[] | undefined))
+        {
+            parts.push(C.ParamFlag, key + C.ParamSeparator + value)
+        }
+        const bodyFile = values[C.BodyFileOption] as string | undefined
+        if (bodyFile !== undefined)
+        {
+            parts.push(C.BodyFileFlag, bodyFile)
+        }
+        parts.push(C.ApprovalFlag, outcome.Approval?.Id ?? '')
+        const config = values[C.ConfigOption] as string | undefined
+        if (config !== undefined)
+        {
+            parts.push(C.ConfigFlag, config)
+        }
+        json[C.NextField] = parts.join(' ')
+        if (bodyFile === C.StdinMarker)
+        {
+            json[C.NoteField] = C.StdinNote
+        }
+    }
+
+    private async Body(bodyFile: string | undefined): Promise<Uint8Array | undefined>
+    {
+        if (bodyFile === undefined)
+        {
+            return undefined
+        }
+        if (bodyFile === ActCli.StdinMarker)
+        {
+            return this.io.ReadStdin()
+        }
+        return this.io.ReadFile(bodyFile)
+    }
+
+    private Fail(err: unknown): ExitCode
+    {
+        const C = ActCli
+        if (err instanceof ActUsageError || err instanceof ActConfigError)
+        {
+            this.io.Stderr(err.message + C.Newline)
+            return ExitCode.Usage
+        }
+        if (err instanceof ConsoleAuthError)
+        {
+            this.io.Stderr(err.message + C.Newline)
+            return ExitCode.Auth
+        }
+        const error = err as Error
+        this.io.Stderr(error.name + C.ErrorSeparator + error.message + C.Newline)
+        return ExitCode.Error
+    }
+
+    private Print(value: Record<string, unknown>): void
+    {
+        const C = ActCli
+        this.io.Stdout(JSON.stringify(value, undefined, C.Indent) + C.Newline)
+    }
+
+    private static Params(raw: string[] | undefined): ReadonlyMap<string, string>
+    {
+        const C = ActCli
+        const map = new Map<string, string>()
+        for (const entry of raw ?? [])
+        {
+            const index = entry.indexOf(C.ParamSeparator)
+            if (index <= 0)
+            {
+                throw new ActUsageError(C.BadParam + entry)
+            }
+            map.set(entry.slice(0, index), entry.slice(index + 1))
+        }
+        return map
+    }
+
+    private static Timeout(raw: string | undefined): number | undefined
+    {
+        const C = ActCli
+        if (raw === undefined)
+        {
+            return undefined
+        }
+        const seconds = Number(raw)
+        if (!Number.isFinite(seconds) || seconds <= 0)
+        {
+            throw new ActUsageError(C.BadTimeout + raw)
+        }
+        return seconds * C.MsPerSecond
+    }
+
+    private static ExitFor(kind: OutcomeKind): ExitCode
+    {
+        switch (kind)
+        {
+            case OutcomeKind.Executed:
+                return ExitCode.Executed
+            case OutcomeKind.Refused:
+                return ExitCode.Refused
+            case OutcomeKind.Queued:
+                return ExitCode.Queued
+            case OutcomeKind.ApprovalRefused:
+                return ExitCode.ApprovalRefused
+            case OutcomeKind.ApprovalExpired:
+                return ExitCode.ApprovalExpired
+            case OutcomeKind.Conflict:
+                return ExitCode.Conflict
+        }
+    }
+}
