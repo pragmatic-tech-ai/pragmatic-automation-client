@@ -95,3 +95,16 @@ test('FromValue rejects a string, number or null body without echoing it', () =>
             (err: unknown) => err instanceof ActUsageError && !err.message.includes('s3cret-value') && !err.message.includes('42'))
     }
 })
+
+test('Build and FromValue agree on reordered bodies carrying a __proto__ key', () =>
+{
+    const textA = '{"__proto__":1,"a":2}'
+    const textB = '{"a":2,"__proto__":1}'
+    const first = ActionRequest.Build(Action(ResetPattern), new Map([['id', 'x']]), Buffer.from(textA))
+    const second = ActionRequest.Build(Action(ResetPattern), new Map([['id', 'x']]), Buffer.from(textB))
+    const viaValue = ActionRequest.FromValue(Action(ResetPattern), new Map([['id', 'x']]), JSON.parse(textB))
+
+    assert.equal(Buffer.from(first.Body!).toString('utf8'), textA)
+    assert.deepEqual(Buffer.from(first.Body!), Buffer.from(second.Body!))
+    assert.deepEqual(Buffer.from(first.Body!), Buffer.from(viaValue.Body!))
+})

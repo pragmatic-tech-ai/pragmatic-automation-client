@@ -1,7 +1,9 @@
 /**
- * Canonical JSON: the UTF-8 bytes of a value serialised with every object's keys sorted (UTF-16 code-unit order),
- * recursively. Array order and scalar formatting are exactly what `JSON.stringify` produces, so two bodies that differ
- * only in key order freeze to identical bytes.
+ * Canonical JSON: the UTF-8 bytes of a value serialised with every object's keys inserted in `Array.prototype.sort`
+ * order (UTF-16 code-unit order), recursively. Array order and scalar formatting are exactly what `JSON.stringify`
+ * produces. Note the JS runtime still emits integer-like keys (such as "2" and "10") first, in ascending numeric order,
+ * so the emitted order is not pure code-unit order for those keys. The invariant that matters is determinism:
+ * semantically-equal values always produce byte-identical output, so a reordered re-send redeems.
  */
 export class CanonicalJson
 {
@@ -20,7 +22,7 @@ export class CanonicalJson
         if (value !== null && typeof value === 'object')
         {
             const source = value as Record<string, unknown>
-            const sorted: Record<string, unknown> = {}
+            const sorted: Record<string, unknown> = Object.create(null)
             for (const key of Object.keys(source).sort())
             {
                 sorted[key] = CanonicalJson.Sort(source[key])
