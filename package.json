@@ -1,6 +1,6 @@
 {
   "name": "@pragmatic-tech-ai/pragmatic-automation-client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "description": "The coordinator's credential/transport core: mints a KMS-signed private_key_jwt client assertion, exchanges it at the realm token endpoint for a service at+jwt, calls a console with that bearer, and returns a structured result (relaying the server's refuse-and-point verbatim). Enforcement stays server-side; this client cannot widen authority.",
   "repository": {
@@ -10,6 +10,9 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "bin": {
+    "pragmatic-act": "dist/bin/pragmatic-act.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

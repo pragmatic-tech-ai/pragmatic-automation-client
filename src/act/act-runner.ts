@@ -176,7 +176,8 @@ export class ActRunner
         return client
     }
 
-    private Profile(console: string): ConsoleProfile
+    /** The configured profile for `console`, or an `ActUsageError` for an unknown console (used by the CLI to form the action id). */
+    public Profile(console: string): ConsoleProfile
     {
         const profile = this.config.Consoles.get(console)
         if (profile === undefined)
