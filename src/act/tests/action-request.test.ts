@@ -60,3 +60,38 @@ test('an invalid JSON body throws an ActUsageError whose message does not echo t
         () => ActionRequest.Build(action, new Map(), Buffer.from(secret)),
         (err: unknown) => err instanceof ActUsageError && !err.message.includes('SENTINEL'))
 })
+
+const ReorderedA = '{"b":1,"a":{"d":2,"c":3}}'
+const ReorderedB = '{"a":{"c":3,"d":2},"b":1}'
+
+test('Build freezes reordered bodies to equal canonical bytes', () =>
+{
+    const first = ActionRequest.Build(Action(ResetPattern), new Map([['id', 'x']]), Buffer.from(ReorderedA))
+    const second = ActionRequest.Build(Action(ResetPattern), new Map([['id', 'x']]), Buffer.from(ReorderedB))
+
+    assert.deepEqual(Buffer.from(first.Body!), Buffer.from(second.Body!))
+})
+
+test('FromValue over a reordered object matches Build over the text', () =>
+{
+    const built = ActionRequest.Build(Action(ResetPattern), new Map([['id', 'x']]), Buffer.from(ReorderedA))
+    const fromValue = ActionRequest.FromValue(Action(ResetPattern), new Map([['id', 'x']]), JSON.parse(ReorderedB))
+
+    assert.equal(fromValue.Path, built.Path)
+    assert.deepEqual(Buffer.from(fromValue.Body!), Buffer.from(built.Body!))
+})
+
+test('FromValue with an undefined body has no Body', () =>
+{
+    assert.equal(ActionRequest.FromValue(Action(ResetPattern), new Map([['id', 'x']]), undefined).Body, undefined)
+})
+
+test('FromValue rejects a string, number or null body without echoing it', () =>
+{
+    for (const bad of ['s3cret-value', 42, null])
+    {
+        assert.throws(
+            () => ActionRequest.FromValue(Action(ResetPattern), new Map([['id', 'x']]), bad),
+            (err: unknown) => err instanceof ActUsageError && !err.message.includes('s3cret-value') && !err.message.includes('42'))
+    }
+})

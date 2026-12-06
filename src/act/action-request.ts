@@ -1,5 +1,6 @@
 import type { CatalogueAction } from './action-catalogue.js'
 import { ActUsageError } from './act-usage-error.js'
+import { CanonicalJson } from './canonical-json.js'
 
 /**
  * A concrete request built once from a catalogue action: its method, its path with every `:name` segment filled and
@@ -16,6 +17,7 @@ export class ActionRequest
     private static readonly ExtraParam = 'ActionRequest: unknown param: '
     private static readonly EmptyParam = 'ActionRequest: empty path param: '
     private static readonly BadJson = 'ActionRequest: the request body is not valid JSON'
+    private static readonly BadBodyShape = 'ActionRequest: the request body must be a JSON object or array'
 
     private constructor(
         public readonly Method: string,
@@ -28,6 +30,19 @@ export class ActionRequest
     /** Build the request for `action`, filling `params` into the pattern and freezing `body` to canonical JSON bytes. */
     public static Build(action: CatalogueAction, params: ReadonlyMap<string, string>, body: Uint8Array | undefined): ActionRequest
     {
+        const path = ActionRequest.FillPath(action, params)
+        return new ActionRequest(action.Method, path, ActionRequest.Freeze(body))
+    }
+
+    /** As `Build`, but over an already-parsed JSON value (an object or array) rather than bytes. */
+    public static FromValue(action: CatalogueAction, params: ReadonlyMap<string, string>, body: unknown | undefined): ActionRequest
+    {
+        const path = ActionRequest.FillPath(action, params)
+        return new ActionRequest(action.Method, path, ActionRequest.FreezeValue(body))
+    }
+
+    private static FillPath(action: CatalogueAction, params: ReadonlyMap<string, string>): string
+    {
         const R = ActionRequest
         const used = new Set<string>()
         const path = action.Pattern.split(R.PathSeparator).map(segment => R.FillSegment(segment, params, used)).join(R.PathSeparator)
@@ -38,7 +53,7 @@ export class ActionRequest
                 throw new ActUsageError(R.ExtraParam + name)
             }
         }
-        return new ActionRequest(action.Method, path, R.Freeze(body))
+        return path
     }
 
     private static FillSegment(segment: string, params: ReadonlyMap<string, string>, used: Set<string>): string
@@ -78,6 +93,19 @@ export class ActionRequest
         {
             throw new ActUsageError(R.BadJson)
         }
-        return Buffer.from(JSON.stringify(parsed))
+        return CanonicalJson.Bytes(parsed)
+    }
+
+    private static FreezeValue(body: unknown): Uint8Array | undefined
+    {
+        if (body === undefined)
+        {
+            return undefined
+        }
+        if (body === null || typeof body !== 'object')
+        {
+            throw new ActUsageError(ActionRequest.BadBodyShape)
+        }
+        return CanonicalJson.Bytes(body)
     }
 }

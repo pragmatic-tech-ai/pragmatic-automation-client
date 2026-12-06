@@ -14,6 +14,7 @@ export { ActConfig, ActConfigError, ConsoleProfile, ConsoleKind } from './act/ac
 export { OidcDiscovery, type DiscoveryResponse, type DiscoveryFetch } from './act/oidc-discovery.js'
 export { ActionCatalogue, CatalogueAction, AutomationLevel } from './act/action-catalogue.js'
 export { ActionRequest } from './act/action-request.js'
+export { CanonicalJson } from './act/canonical-json.js'
 export { ActUsageError } from './act/act-usage-error.js'
 export { ApprovalWatcher, ApprovalView, ApprovalState } from './act/approval-watcher.js'
 export { ActRunner, type InvokeOptions } from './act/act-runner.js'
