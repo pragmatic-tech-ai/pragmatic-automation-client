@@ -1,0 +1,33 @@
+# CI: typecheck, unit + whole-chain tests, and a build, on every push to main and every pull request. This is a
+# library + CLI (no image), so there is no Docker job — the hermetic tests mirror B1's assertion verifier and run B2's
+# real RealmTokenVerifier. The repository .npmrc reads CI_TOKEN (the org secret; the repo is public).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Install (the repository .npmrc reads CI_TOKEN)
+        env:
+          CI_TOKEN: ${{ secrets.CI_TOKEN }}
+        run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build

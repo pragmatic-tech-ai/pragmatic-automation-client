@@ -90,3 +90,28 @@ owner's email), and that the None action left no mutation.
   spec §6: this governs *using the key*, not the console action).
 - A `ConsoleAuthError` (401) → the realm token's audience is not the console resource, or the console cannot reach the
   realm's discovery/keys. This is a credential failure, not a refusal.
+
+## CLI smoke (`pragmatic-act`, owner-run)
+
+Also manual and owner-run — the CLI paths are contract-tested in `src/cli/tests/act-cli.test.ts` and
+`src/tests/act-e2e.test.ts`. This confirms the live wiring of the whole command once, against the deployed platform
+console with the real KMS key.
+
+Preconditions as above, plus a config file (see [`pragmatic-act.md`](pragmatic-act.md)) at
+`$HOME/.pragmatic/act.json` with a `platform` console pointing at `https://admin.pragmatic-tech.ai`
+(`serviceAccountKeyFile` = the `claude-admin` key path). Run from mesh node `dev` (the console is mesh-only). It prints
+only the outcome JSON — never a token, assertion or body.
+
+1. **Catalogue.** `pragmatic-act platform actions` prints every platform action with its `ceiling` and the
+   coordinator's effective `level`. A non-empty list confirms the token exchange and the catalogue read work live.
+2. **An Autonomous action executes.** Pick an `autonomous`-level action from the catalogue and run it with its params;
+   expect `"kind": "executed"` and exit 0, audited in the console as `agent:coordinator`.
+3. **A None action is refused locally.** Pick a `none`-ceiling action (e.g. an operator password reset) and run it;
+   expect `"kind": "refused"`, `"local": true`, `"reason": "ceiling"`, **exit 2**, and **no** console call for it.
+4. **A Supervised action queues, then redeems.** Run a `supervised`-level action with `--body-file body.json`; expect
+   `"kind": "queued"`, **exit 3**, an `approval.id`, and a `next` command. Approve it in the console's **Approvals**
+   section (as the owner), then run the printed `next` (same body + `--approval <id>`); expect `"kind": "executed"`,
+   exit 0. Run `next` again; expect `"kind": "conflict"`, `"reason": "used"`, **exit 6** — never a second execution.
+
+Then confirm in the console's activity view that the executed actions are audited under `agent:coordinator`, the
+approval resolution under the owner, and that the None action left no mutation.
