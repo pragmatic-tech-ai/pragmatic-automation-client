@@ -135,3 +135,23 @@ stderr or log prints a token, assertion or request body.
 
 Then confirm in the console's activity view that the executed actions are audited under `agent:coordinator` and the
 approval resolution under the owner.
+
+## Lane F smoke: approval link and ping on return (owner-run)
+
+Also manual and owner-run, not CI — the link, the own list and the instructions are contract-tested in
+`src/act/tests/act-runner.test.ts`, `src/cli/tests/act-cli.test.ts` and `src/mcp/tests/**`. Preconditions as for the
+MCP smoke, with the platform console on **shared 0.39+** (an older console still queues, but sends no link and answers
+403 on the own list). No output prints a token, assertion, request body or approval preview.
+
+1. **Queue → link.** In a fresh Claude Code session, `invoke` a `supervised`-level action. Expect `"kind": "queued"`,
+   an `approval.link`, and the model showing you that link (the server instructions ask it to). Nothing has executed.
+2. **Open the link signed out.** Open the link in a browser where you are **not** signed in to the console. Expect the
+   console's sign-in; after signing in as yourself you land on that approval (the deep-link return).
+3. **Approve → redeem.** Approve it in the console. Back in the session, `invoke` again with the same arguments plus
+   `approval_id`; expect `"kind": "executed"`, audited as `agent:coordinator`, the approval resolved under you.
+4. **Ping on return.** Start a **new** Claude Code session. Expect the model to call `list_approvals` once at the start
+   and report the approval from step 1 as `used`, with its link. (`pragmatic-act platform approvals` shows the same
+   from the CLI.)
+5. **Mixed fleet (optional).** If a configured console is still on 0.38, `list_approvals` lists the others and
+   reports that console under `errors` as `ConsoleCallError: ConsoleClient: unexpected console status 403` — never a
+   crash.

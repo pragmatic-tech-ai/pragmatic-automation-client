@@ -19,7 +19,8 @@ export interface ActCliIo
 /**
  * The `pragmatic-act` CLI: a thin face over `ActRunner`. It parses argv with `node:util` parseArgs (no framework),
  * resolves the config, forms the action id `<kind>.<area>.<verb>`, runs the one core, and prints exactly one JSON
- * document — the `ActOutcome` (or the catalogue / approval view) — with a stable exit code. Bodies come only from a
+ * document — the `ActOutcome` (or the catalogue / approval view / own-approvals listing) — with a stable exit code. A
+ * queued outcome also carries `approve`, the console link the owner opens (shown, never fetched). Bodies come only from a
  * file or stdin (there is deliberately no `--body` flag, because a body may carry a Sensitive value). The service
  * token, the body and the approval preview never reach stdout, stderr or an error message.
  */
