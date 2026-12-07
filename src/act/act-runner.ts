@@ -1,12 +1,12 @@
 import type { ActConfig, ConsoleProfile } from './act-config.js'
 import { AutomationClient } from '../automation-client.js'
-import { ConsoleClient } from '../console/console-client.js'
+import { ConsoleAuthError, ConsoleClient } from '../console/console-client.js'
 import { KmsEcSigner } from '../credential/kms-ec-signer.js'
 import type { IEcSigner } from '../crypto/ec-signer.js'
 import { OidcDiscovery } from './oidc-discovery.js'
 import { ActionCatalogue, AutomationLevel, type CatalogueAction } from './action-catalogue.js'
 import { ActionRequest } from './action-request.js'
-import { ApprovalWatcher, ApprovalView, ApprovalState } from './approval-watcher.js'
+import { ApprovalWatcher, ApprovalView, ApprovalState, ApprovalStates } from './approval-watcher.js'
 import { ActOutcome } from './act-outcome.js'
 import { ActUsageError } from './act-usage-error.js'
 import { InvokeKind, QueuedApproval, type InvokeResult } from '../console/invoke-result.js'
@@ -27,18 +27,46 @@ export interface ConsoleAction
     Action: CatalogueAction
 }
 
-/** A console whose catalogue could not be read; `Error` is the error's name and message only. */
-export interface ConsoleSearchError
+/**
+ * A console that could not be read (unreachable, refused, malformed); `Error` is the error's name and message only, and
+ * `Auth` is true only when the console rejected the bearer (a `ConsoleAuthError`), so a face can map it to its auth exit.
+ */
+export interface ConsoleError
 {
     Console: string
     Error: string
+    Auth: boolean
 }
+
+/** A console whose catalogue could not be read (the Lane E name, kept for compatibility). */
+export type ConsoleSearchError = ConsoleError
 
 /** The result of a (possibly cross-console) catalogue search: matches plus the consoles that failed. */
 export interface CatalogueSearch
 {
     Actions: readonly ConsoleAction[]
     Errors: readonly ConsoleSearchError[]
+}
+
+/** One of the caller's own approvals, tagged with the name of the console that holds it. */
+export interface ConsoleApproval
+{
+    Console: string
+    Approval: ApprovalView
+}
+
+/** The caller's own approvals across one or every console, plus the consoles that could not list them. */
+export interface ApprovalListing
+{
+    Approvals: readonly ConsoleApproval[]
+    Errors: readonly ConsoleError[]
+}
+
+/** What a per-console fan-out gathers: the items read, plus the consoles that failed. */
+interface FanOut<T>
+{
+    Items: readonly T[]
+    Errors: readonly ConsoleError[]
 }
 
 /**
@@ -55,6 +83,12 @@ export class ActRunner
     public static readonly DefaultTimeoutMs = 900000
     private static readonly ActionsPath = '/api/automation/actions'
     private static readonly ApprovalsPrefix = '/api/automation/approvals/'
+    private static readonly ApprovalsListPath = '/api/automation/approvals'
+    private static readonly StatusQuery = '?status='
+    private static readonly NoQuery = ''
+    private static readonly NoArea = ''
+    private static readonly ApprovalsField = 'approvals'
+    private static readonly MalformedList = 'ActRunner: malformed approvals list'
     private static readonly IdSeparator = '.'
     private static readonly UsedReason = 'used'
     private static readonly CeilingReason = 'ceiling'
@@ -120,27 +154,68 @@ export class ActRunner
     /** Search one console (or every console concurrently); a console that fails is reported in `Errors` and never hides the others. */
     public async Search(query: string, console?: string): Promise<CatalogueSearch>
     {
+        const result = await this.FanOut(console, async name => (await this.Catalogue(name)).Search(query).map(action => ({ Console: name, Action: action })))
+        return { Actions: result.Items, Errors: result.Errors }
+    }
+
+    /**
+     * The caller's own approvals (the console's `GET /api/automation/approvals`, which answers a service principal with
+     * only what it submitted), on one console or every console concurrently, optionally filtered by `status`. An invalid
+     * status or an unknown console is an `ActUsageError` before any call; a console that is unreachable, refuses (an older
+     * console answers 403 here) or answers malformed is an `Errors` entry and never hides the others. The preview is
+     * dropped by `ApprovalView`; the link is carried, never fetched.
+     */
+    public async Approvals(status?: ApprovalState, console?: string): Promise<ApprovalListing>
+    {
+        const R = ActRunner
+        const query = status === undefined ? R.NoQuery : R.StatusQuery + encodeURIComponent(ApprovalStates.Parse(status))
+        const result = await this.FanOut(console, async name =>
+        {
+            const client = await this.ClientFor(name)
+            const views = R.ListOf(await client.Get(this.Profile(name).Resource, R.ApprovalsListPath + query))
+            return views.map(approval => ({ Console: name, Approval: approval }))
+        })
+        return { Approvals: result.Items, Errors: result.Errors }
+    }
+
+    /**
+     * The one per-console fan-out (Search and Approvals): `read` runs for one named console (an unknown name is an
+     * `ActUsageError`, thrown before any call) or every configured console concurrently, and a console whose read throws
+     * becomes an error entry carrying the error's name and message only — never a raw stringified value, so a bearer or
+     * body a non-Error might carry can never surface.
+     */
+    private async FanOut<T>(console: string | undefined, read: (name: string) => Promise<readonly T[]>): Promise<FanOut<T>>
+    {
+        const R = ActRunner
         const names = console === undefined ? this.Consoles().map(p => p.Name) : [this.Profile(console).Name]
-        const results = await Promise.all(names.map(name => this.SearchOne(name, query)))
+        const results = await Promise.all(names.map(async (name): Promise<FanOut<T>> =>
+        {
+            try
+            {
+                return { Items: await read(name), Errors: [] }
+            }
+            catch (err)
+            {
+                const text = err instanceof Error ? err.name + R.ErrorSeparator + err.message : R.UnknownError
+                return { Items: [], Errors: [{ Console: name, Error: text, Auth: err instanceof ConsoleAuthError }] }
+            }
+        }))
         return {
-            Actions: results.flatMap(r => r.Actions),
+            Items: results.flatMap(r => r.Items),
             Errors: results.flatMap(r => r.Errors),
         }
     }
 
-    private async SearchOne(console: string, query: string): Promise<CatalogueSearch>
+    /** The views of an own-approvals list body `{ approvals: [<view>] }`; anything else is malformed. */
+    private static ListOf(body: unknown): readonly ApprovalView[]
     {
-        try
+        const R = ActRunner
+        const list = body !== null && typeof body === 'object' ? (body as Record<string, unknown>)[R.ApprovalsField] : undefined
+        if (!Array.isArray(list))
         {
-            const catalogue = await this.Catalogue(console)
-            return { Actions: catalogue.Search(query).map(action => ({ Console: console, Action: action })), Errors: [] }
+            throw new Error(R.MalformedList)
         }
-        catch (err)
-        {
-            const C = ActRunner
-            const text = err instanceof Error ? err.name + C.ErrorSeparator + err.message : C.UnknownError
-            return { Actions: [], Errors: [{ Console: console, Error: text }] }
-        }
+        return list.map(entry => ApprovalView.FromBody(entry))
     }
 
     /** Invoke `actionId` on `console`: refuse-locally a None, else drive the gate and relay the server's verdict. */
@@ -256,14 +331,14 @@ export class ActRunner
     /** The pending approval from a 202, projected to the lean view the outcome carries. */
     private static ViewOf(approval: QueuedApproval, requestedAction: string): ApprovalView
     {
-        const state = (Object.values(ApprovalState) as string[]).includes(approval.Status) ? approval.Status as ApprovalState : ApprovalState.Pending
-        return new ApprovalView(approval.Id, state, approval.ActionId ?? requestedAction, approval.ExpiresAt, undefined, undefined, undefined)
+        const state = ApprovalStates.Is(approval.Status) ? approval.Status : ApprovalState.Pending
+        return new ApprovalView(approval.Id, state, approval.ActionId ?? requestedAction, approval.ExpiresAt, undefined, undefined, undefined, approval.Link)
     }
 
     private static Unknown(actionId: string, catalogue: ActionCatalogue): string
     {
         const R = ActRunner
-        const area = actionId.split(R.IdSeparator)[1] ?? ''
+        const area = actionId.split(R.IdSeparator)[1] ?? R.NoArea
         const matches = catalogue.Search(area).map(a => a.ActionId).slice(0, R.MaxSuggestions)
         const tail = matches.length > 0 ? R.DidYouMean + matches.join(', ') : R.NoMatches
         return R.UnknownAction + actionId + tail

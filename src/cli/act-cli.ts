@@ -2,7 +2,8 @@ import { parseArgs } from 'node:util'
 import { ActConfig, ActConfigError } from '../act/act-config.js'
 import { ActUsageError } from '../act/act-usage-error.js'
 import { ConsoleAuthError } from '../console/console-client.js'
-import type { ActRunner, InvokeOptions } from '../act/act-runner.js'
+import type { ActRunner, ApprovalListing, InvokeOptions } from '../act/act-runner.js'
+import { ApprovalStates, type ApprovalState } from '../act/approval-watcher.js'
 import { ActOutcome, OutcomeKind } from '../act/act-outcome.js'
 import { ExitCode } from './exit-code.js'
 
@@ -18,7 +19,8 @@ export interface ActCliIo
 /**
  * The `pragmatic-act` CLI: a thin face over `ActRunner`. It parses argv with `node:util` parseArgs (no framework),
  * resolves the config, forms the action id `<kind>.<area>.<verb>`, runs the one core, and prints exactly one JSON
- * document — the `ActOutcome` (or the catalogue / approval view) — with a stable exit code. Bodies come only from a
+ * document — the `ActOutcome` (or the catalogue / approval view / own-approvals listing) — with a stable exit code. A
+ * queued outcome also carries `approve`, the console link the owner opens (shown, never fetched). Bodies come only from a
  * file or stdin (there is deliberately no `--body` flag, because a body may carry a Sensitive value). The service
  * token, the body and the approval preview never reach stdout, stderr or an error message.
  */
@@ -30,6 +32,15 @@ export class ActCli
     private static readonly StdinMarker = '-'
     private static readonly ActionsKeyword = 'actions'
     private static readonly ApprovalKeyword = 'approval'
+    private static readonly ApprovalsKeyword = 'approvals'
+    private static readonly AllActions = ''
+    private static readonly NoApprovalId = ''
+    private static readonly StatusOption = 'status'
+    private static readonly ApprovalsField = 'approvals'
+    private static readonly ErrorsField = 'errors'
+    private static readonly ErrorField = 'error'
+    private static readonly StatusNotHere = 'ActCli: --status applies only to the approvals command'
+    private static readonly ApprovalsExtra = 'ActCli: the approvals command takes no further arguments (filter with --status <s>)'
     private static readonly ParamOption = 'param'
     private static readonly BodyFileOption = 'body-file'
     private static readonly WaitOption = 'wait'
@@ -49,6 +60,7 @@ export class ActCli
     private static readonly CeilingField = 'ceiling'
     private static readonly LevelField = 'level'
     private static readonly NextField = 'next'
+    private static readonly ApproveField = 'approve'
     private static readonly NoteField = 'note'
     private static readonly StdinNote = 'pipe the same body to stdin'
     private static readonly MsPerSecond = 1000
@@ -66,9 +78,14 @@ export class ActCli
         '  pragmatic-act <console> <area> <verb> [--param k=v]... [--body-file <path>|-] [--wait] [--timeout <seconds>] [--approval <id>] [--config <path>]\n' +
         '  pragmatic-act <console> actions [<query>] [--config <path>]\n' +
         '  pragmatic-act <console> approval <id> [--config <path>]\n' +
+        '  pragmatic-act [<console>] approvals [--status <s>] [--config <path>]\n' +
         '  pragmatic-act --help\n\n' +
         'Bodies come only from --body-file <path> or --body-file - (stdin); there is no --body flag.\n' +
-        'Exit codes: 0 executed, 2 refused, 3 queued, 4 approval-refused, 5 approval-expired, 6 conflict, 64 usage, 77 auth, 1 error.\n'
+        'A queued result carries approve: the console link the owner opens to approve it, as themselves.\n' +
+        'approvals lists your own approvals on one console, or on every console when none is named;\n' +
+        '--status is one of pending, approved, refused, used, expired.\n' +
+        'Exit codes: 0 executed, 2 refused, 3 queued, 4 approval-refused, 5 approval-expired, 6 conflict, 64 usage, 77 auth, 1 error.\n' +
+        'approvals exits 0 when listed; on one named console, 77 when the bearer is rejected and 1 on any other failure.\n'
 
     private static readonly Options = {
         [ActCli.ParamOption]: { type: 'string', multiple: true },
@@ -77,6 +94,7 @@ export class ActCli
         [ActCli.TimeoutOption]: { type: 'string' },
         [ActCli.ApprovalOption]: { type: 'string' },
         [ActCli.ConfigOption]: { type: 'string' },
+        [ActCli.StatusOption]: { type: 'string' },
         [ActCli.HelpOption]: { type: 'boolean' },
     } as const
 
@@ -128,8 +146,24 @@ export class ActCli
         {
             throw new ActUsageError(C.NeedConsole)
         }
+        const allConsoles = console === C.ApprovalsKeyword && positionals.length === 1
+        const listing = allConsoles || positionals[1] === C.ApprovalsKeyword
+        const rawStatus = values[C.StatusOption] as string | undefined
+        if (rawStatus !== undefined && !listing)
+        {
+            throw new ActUsageError(C.StatusNotHere)
+        }
+        if (listing && positionals.length > (allConsoles ? 1 : 2))
+        {
+            throw new ActUsageError(C.ApprovalsExtra)
+        }
+        const status = rawStatus === undefined ? undefined : ApprovalStates.Parse(rawStatus)
         const configPath = (values[C.ConfigOption] as string | undefined) ?? ActConfig.DefaultPath(this.env, this.home)
         const runner = await this.runnerFor(configPath)
+        if (listing)
+        {
+            return this.Approvals(runner, allConsoles ? undefined : console, status)
+        }
         const second = positionals[1]
         if (second === C.ActionsKeyword)
         {
@@ -146,7 +180,7 @@ export class ActCli
     {
         const C = ActCli
         const catalogue = await runner.Catalogue(console)
-        const actions = catalogue.Search(query ?? '').map(a => ({
+        const actions = catalogue.Search(query ?? C.AllActions).map(a => ({
             [C.ActionField]: a.ActionId,
             [C.MethodField]: a.Method,
             [C.PatternField]: a.Pattern,
@@ -166,6 +200,35 @@ export class ActCli
         const view = await runner.Approval(console, id)
         this.Print(view.ToJson())
         return ExitCode.Executed
+    }
+
+    /**
+     * The caller's own approvals: `{ console?, approvals: [{ console, ...view }], errors: [{ console, error }] }`. Across
+     * every console a failing console is only an `errors` entry (exit 0, so a mixed fleet still lists); on one named
+     * console nothing was listed, so a rejected bearer exits 77 and any other failure 1 — the document is printed either way.
+     */
+    private async Approvals(runner: ActRunner, console: string | undefined, status: ApprovalState | undefined): Promise<ExitCode>
+    {
+        const C = ActCli
+        const listing = await runner.Approvals(status, console)
+        const json: Record<string, unknown> = {}
+        if (console !== undefined)
+        {
+            json[C.ConsoleField] = console
+        }
+        json[C.ApprovalsField] = listing.Approvals.map(a => ({ [C.ConsoleField]: a.Console, ...a.Approval.ToJson() }))
+        json[C.ErrorsField] = listing.Errors.map(e => ({ [C.ConsoleField]: e.Console, [C.ErrorField]: e.Error }))
+        this.Print(json)
+        return console === undefined ? ExitCode.Executed : C.ListingExit(listing)
+    }
+
+    private static ListingExit(listing: ApprovalListing): ExitCode
+    {
+        if (listing.Errors.length === 0)
+        {
+            return ExitCode.Executed
+        }
+        return listing.Errors.some(e => e.Auth) ? ExitCode.Auth : ExitCode.Error
     }
 
     private async InvokeAction(runner: ActRunner, console: string, positionals: string[], values: Record<string, unknown>): Promise<ExitCode>
@@ -209,13 +272,18 @@ export class ActCli
         {
             parts.push(C.BodyFileFlag, bodyFile)
         }
-        parts.push(C.ApprovalFlag, outcome.Approval?.Id ?? '')
+        parts.push(C.ApprovalFlag, outcome.Approval?.Id ?? C.NoApprovalId)
         const config = values[C.ConfigOption] as string | undefined
         if (config !== undefined)
         {
             parts.push(C.ConfigFlag, config)
         }
         json[C.NextField] = parts.join(' ')
+        const approveAt = outcome.ApproveAt()
+        if (approveAt !== undefined)
+        {
+            json[C.ApproveField] = approveAt
+        }
         if (bodyFile === C.StdinMarker)
         {
             json[C.NoteField] = C.StdinNote

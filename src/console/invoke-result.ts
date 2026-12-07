@@ -9,8 +9,9 @@ export enum InvokeKind
 
 /**
  * The pending approval a `Supervised` action was queued under (the server's 202 answer), as the lean subset the client
- * is given: id, lifecycle status, the action the server named, and when the queue entry expires. The server is the one
- * home of the full approval record; this is only what the 202 carries.
+ * is given: id, lifecycle status, the action the server named, when the queue entry expires, and (from shared 0.39) the
+ * console link that opens it for the owner — absent from an older console. The link is for the human: the client shows
+ * it and never fetches it. The server is the one home of the full approval record; this is only what the 202 carries.
  */
 export class QueuedApproval
 {
@@ -19,17 +20,19 @@ export class QueuedApproval
     private static readonly StatusField = 'status'
     private static readonly ActionField = 'action'
     private static readonly ExpiresAtField = 'expiresAt'
+    private static readonly LinkField = 'link'
 
     public constructor(
         public readonly Id: string,
         public readonly Status: string,
         public readonly ActionId: string | undefined,
-        public readonly ExpiresAt: Date)
+        public readonly ExpiresAt: Date,
+        public readonly Link?: string)
     {
         Object.freeze(this)
     }
 
-    /** The queued approval read from a 202 body `{ approval: { id, status, action, expiresAt } }`, or undefined when it carries no id. */
+    /** The queued approval read from a 202 body `{ approval: { id, status, action, expiresAt, link? } }`, or undefined when it carries no id or no parseable expiresAt (a malformed 202, which the client turns into a ConsoleCallError). */
     public static FromBody(body: unknown): QueuedApproval | undefined
     {
         const Q = QueuedApproval
@@ -48,7 +51,12 @@ export class QueuedApproval
         const status = typeof record[Q.StatusField] === 'string' ? record[Q.StatusField] as string : ''
         const action = typeof record[Q.ActionField] === 'string' ? record[Q.ActionField] as string : undefined
         const expiresAt = typeof record[Q.ExpiresAtField] === 'string' ? new Date(record[Q.ExpiresAtField] as string) : new Date(NaN)
-        return new QueuedApproval(id, status, action, expiresAt)
+        if (Number.isNaN(expiresAt.getTime()))
+        {
+            return undefined
+        }
+        const link = typeof record[Q.LinkField] === 'string' && (record[Q.LinkField] as string).length > 0 ? record[Q.LinkField] as string : undefined
+        return new QueuedApproval(id, status, action, expiresAt, link)
     }
 }
 

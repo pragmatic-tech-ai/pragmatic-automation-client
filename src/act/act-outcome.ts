@@ -31,6 +31,8 @@ export class ActOutcome
     private static readonly ApprovalField = 'approval'
     private static readonly BodyField = 'body'
     private static readonly ConsoleUrlField = 'consoleUrl'
+    private static readonly FallbackInfix = ' (Approvals section, approval '
+    private static readonly FallbackSuffix = ')'
 
     private constructor(
         public readonly Kind: OutcomeKind,
@@ -88,6 +90,21 @@ export class ActOutcome
     public static Conflict(console: string, consoleUrl: string, requestedAction: string, reason: string | undefined, status: number | undefined): ActOutcome
     {
         return new ActOutcome(OutcomeKind.Conflict, console, consoleUrl, requestedAction, false, undefined, undefined, reason, status, undefined, undefined)
+    }
+
+    /**
+     * Where the owner approves the carried approval: the console's `link` when the server sent one (shared 0.39+), else
+     * the console URL plus the approval id (an older console). Undefined when there is no approval. It is text for the
+     * human — the client never fetches it.
+     */
+    public ApproveAt(): string | undefined
+    {
+        const O = ActOutcome
+        if (this.Approval === undefined)
+        {
+            return undefined
+        }
+        return this.Approval.Link ?? this.ConsoleUrl + O.FallbackInfix + this.Approval.Id + O.FallbackSuffix
     }
 
     /** The stable camelCase document, with undefined members omitted. */

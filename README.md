@@ -1,6 +1,6 @@
 # pragmatic-automation-client
 
-The coordinator's **`act` core**, the **`pragmatic-act` CLI** and the **`pragmatic-act-mcp` MCP server** (agentic-identities Lanes B3 + D + E).
+The coordinator's **`act` core**, the **`pragmatic-act` CLI** and the **`pragmatic-act-mcp` MCP server** (agentic-identities Lanes B3 + D + E + F3).
 
 The core:
 
@@ -20,7 +20,8 @@ The **`pragmatic-act` CLI** (`bin`) is a thin face over the core — usable by t
 Its guide, config, grammar, outcome JSON and exit codes are in [`docs/pragmatic-act.md`](docs/pragmatic-act.md).
 
 The **`pragmatic-act-mcp`** bin is a second thin face over the same core: a stdio MCP server exposing `list_actions`,
-`invoke` and `get_approval`. Registration, tools and flows are in
+`invoke`, `get_approval` and `list_approvals`, with server instructions to show the owner a queued approval's console
+link and to list its own approvals at session start (ping on return). Registration, tools and flows are in
 [`docs/pragmatic-act-mcp.md`](docs/pragmatic-act-mcp.md).
 
 ## Public surface
@@ -31,7 +32,8 @@ The **`pragmatic-act-mcp`** bin is a second thin face over the same core: a stdi
 
 **`act`:** `ActConfig` (+ `ActConfigError`, `ConsoleProfile`, `ConsoleKind`), `OidcDiscovery`, `ActionCatalogue` /
 `CatalogueAction` / `AutomationLevel`, `ActionRequest`, `ActUsageError`, `ApprovalWatcher` / `ApprovalView` /
-`ApprovalState`, `ActRunner` (the one core), `ActOutcome` / `OutcomeKind`, the CLI face `ActCli` / `ExitCode`, and the MCP face `ActMcpServer` / `ToolResult`.
+`ApprovalState` / `ApprovalStates`, `ActRunner` (the one core, incl. `Approvals` → `ApprovalListing` /
+`ConsoleApproval` / `ConsoleError`), `ActOutcome` / `OutcomeKind`, the CLI face `ActCli` / `ExitCode`, and the MCP face `ActMcpServer` / `ToolResult`.
 
 ## Develop
 

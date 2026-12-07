@@ -68,6 +68,18 @@ class FakeConsole
                     res.end(JSON.stringify({ approval: { id: 'ap_123', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z' } }))
                     return
                 }
+                if (req.url === '/queued-link')
+                {
+                    res.statusCode = 202
+                    res.end(JSON.stringify({ approval: { id: 'ap_124', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z', link: 'https://admin.pragmatic-tech.ai/approvals/ap_124' } }))
+                    return
+                }
+                if (req.url === '/queued-no-expiry')
+                {
+                    res.statusCode = 202
+                    res.end(JSON.stringify({ approval: { id: 'ap_125', status: 'pending', action: 'platform.tenants.suspend', expiresAt: 'garbage' } }))
+                    return
+                }
                 if (req.url === '/queued-bad')
                 {
                     res.statusCode = 202
@@ -176,6 +188,24 @@ test('a 202 with an approval is a queued result, not success, with the approval 
         assert.equal(result.Approval?.ActionId, 'platform.tenants.suspend')
         assert.equal(result.Approval?.Status, 'pending')
         assert.equal(result.Approval?.ExpiresAt.toISOString(), '2026-12-13T00:00:00.000Z')
+        assert.equal(result.Approval?.Link, undefined, 'an older console sends no link')
+    }
+    finally
+    {
+        await console.Stop()
+    }
+})
+
+test('a 202 carrying the approval link surfaces it on the queued approval', async () =>
+{
+    const console = await FakeConsole.Start()
+    try
+    {
+        const result = await new ConsoleClient(console.BaseUrl()).Invoke('POST', '/queued-link', undefined, Bearer)
+
+        assert.equal(result.Kind, InvokeKind.Queued)
+        assert.equal(result.Approval?.Id, 'ap_124')
+        assert.equal(result.Approval?.Link, 'https://admin.pragmatic-tech.ai/approvals/ap_124')
     }
     finally
     {
@@ -190,6 +220,20 @@ test('a 202 whose body carries no approval id is a ConsoleCallError, never a que
     {
         const client = new ConsoleClient(console.BaseUrl())
         await assert.rejects(() => client.Invoke('POST', '/queued-bad', undefined, Bearer), ConsoleCallError)
+    }
+    finally
+    {
+        await console.Stop()
+    }
+})
+
+test('a 202 whose approval carries no parseable expiresAt is a ConsoleCallError, never a queued outcome that cannot be printed', async () =>
+{
+    const console = await FakeConsole.Start()
+    try
+    {
+        const client = new ConsoleClient(console.BaseUrl())
+        await assert.rejects(() => client.Invoke('POST', '/queued-no-expiry', undefined, Bearer), ConsoleCallError)
     }
     finally
     {

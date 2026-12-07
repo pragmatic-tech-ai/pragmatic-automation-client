@@ -23,7 +23,7 @@ export class ConsoleCallError extends Error
 
 /**
  * Calls one console route with a realm service bearer and turns the answer into an `InvokeResult`: a 2xx is `Ok`; a
- * 202 is `Queued` (never success — a malformed 202 without an approval id is a `ConsoleCallError`); a 403
+ * 202 is `Queued` (never success — a malformed 202 without an approval id or a parseable expiresAt is a `ConsoleCallError`); a 403
  * `automation_forbidden` is `Refused`, carrying the action, ceiling and reason; a 409 `approval_conflict` is
  * `Conflict`, carrying the reason; a 401 is a `ConsoleAuthError`; any other status a `ConsoleCallError`. The body is
  * sent as pre-serialised bytes, so a queued request and its redeem are byte-identical. `Get` is the plain read (the

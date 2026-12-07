@@ -114,7 +114,8 @@ class StdioSession
     public static readonly ToolsList = 'tools/list'
     public static readonly ToolsCall = 'tools/call'
     public static readonly InvokeTool = 'invoke'
-    public static readonly ToolNames: readonly string[] = ['list_actions', 'invoke', 'get_approval']
+    public static readonly ToolNames: readonly string[] = ['list_actions', 'invoke', 'get_approval', 'list_approvals']
+    public static readonly Instructions = 'Pragmatic act: when invoke returns queued, show the owner the approval link (outcome.approval.link) so they can approve it in the console as themselves; never claim a queued action ran. At the start of a session, call list_approvals once and tell the owner which approvals were resolved (approved, refused, expired) or are still pending since you last checked, with their links. To run an approved action, call invoke again with the same arguments plus approval_id.'
     public static readonly UnknownConsole = 'nope'
     public static readonly UnknownConsolePattern = /nope/
     public static readonly AnyAction = 'x.y'
@@ -154,12 +155,13 @@ describe('pragmatic-act-mcp bin over real stdio', () =>
         await rm(dir, { recursive: true, force: true })
     })
 
-    it('lists the three tools, reports an unknown console as an error result, and keeps stdout pure JSON-RPC', async () =>
+    it('announces the exact instructions, lists the four tools, reports an unknown console as an error result, and keeps stdout pure JSON-RPC', async () =>
     {
         const S = StdioSession
         const bin = new BinHarness(configPath)
         bin.Send({ jsonrpc: S.JsonRpc, id: 1, method: S.Initialize, params: { protocolVersion: S.ProtocolVersion, capabilities: {}, clientInfo: { name: 'test', version: '0' } } })
-        await bin.Response(1)
+        const init = await bin.Response(1)
+        assert.equal(init.result.instructions, S.Instructions)
         bin.Send({ jsonrpc: S.JsonRpc, method: S.Initialized })
         bin.Send({ jsonrpc: S.JsonRpc, id: 2, method: S.ToolsList })
         const list = await bin.Response(2)
