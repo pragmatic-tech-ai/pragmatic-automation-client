@@ -437,7 +437,8 @@ test('Approvals across three consoles: one 403 (older console) and one unreachab
     assert.equal(listing.Errors[1].Error, 'TypeError: fetch failed')
     for (const error of listing.Errors)
     {
-        assert.deepEqual(Object.keys(error).sort(), ['Console', 'Error'])
+        assert.deepEqual(Object.keys(error).sort(), ['Auth', 'Console', 'Error'])
+        assert.equal(error.Auth, false)
         assert.equal(error.Error.includes('svc-token'), false)
     }
 })
@@ -496,6 +497,35 @@ test('Approvals reports a malformed list body as that console error, never a cra
 
     assert.deepEqual(listing.Approvals.map(a => a.Approval.Id), ['ap_3'])
     assert.deepEqual(listing.Errors.map(e => e.Console), ['alpha'])
+})
+
+test('Approvals reports a console whose list carries an unparseable date as that console error; the others still list and project', async () =>
+{
+    for (const bad of [{ submittedAt: 'garbage' }, { resolvedAt: 'garbage' }, { ticketExpiresAt: 'garbage' }, { expiresAt: undefined }])
+    {
+        const fleet = new FleetFixture(['alpha', 'beta'])
+        fleet.Fake('alpha').ListBody = { approvals: [FleetFixture.OwnView('ap_1', 'pending', bad)] }
+        fleet.Fake('beta').ListBody = { approvals: [FleetFixture.OwnView('ap_2', 'pending')] }
+        const runner = await fleet.Runner()
+
+        const listing = await runner.Approvals()
+
+        assert.deepEqual(listing.Approvals.map(a => a.Approval.Id), ['ap_2'], JSON.stringify(bad))
+        assert.doesNotThrow(() => listing.Approvals.map(a => a.Approval.ToJson()))
+        assert.deepEqual(listing.Errors.map(e => e.Console + ':' + e.Error), ['alpha:Error: ApprovalView: malformed approval document'])
+    }
+})
+
+test('Approvals marks only a rejected bearer as an auth error', async () =>
+{
+    const fleet = new FleetFixture(['denied', 'old'])
+    fleet.Fake('denied').ListStatus = 401
+    fleet.Fake('old').ListStatus = 403
+    const runner = await fleet.Runner()
+
+    const listing = await runner.Approvals()
+
+    assert.deepEqual(listing.Errors.map(e => e.Console + ':' + String(e.Auth)), ['denied:true', 'old:false'])
 })
 
 test('Approvals with no console lists the consoles concurrently, not one after another', async () =>

@@ -33,11 +33,12 @@ export class ActCli
     private static readonly ActionsKeyword = 'actions'
     private static readonly ApprovalKeyword = 'approval'
     private static readonly ApprovalsKeyword = 'approvals'
+    private static readonly AllActions = ''
+    private static readonly NoApprovalId = ''
     private static readonly StatusOption = 'status'
     private static readonly ApprovalsField = 'approvals'
     private static readonly ErrorsField = 'errors'
     private static readonly ErrorField = 'error'
-    private static readonly AuthErrorPrefix = ConsoleAuthError.name + ': '
     private static readonly StatusNotHere = 'ActCli: --status applies only to the approvals command'
     private static readonly ApprovalsExtra = 'ActCli: the approvals command takes no further arguments (filter with --status <s>)'
     private static readonly ParamOption = 'param'
@@ -179,7 +180,7 @@ export class ActCli
     {
         const C = ActCli
         const catalogue = await runner.Catalogue(console)
-        const actions = catalogue.Search(query ?? '').map(a => ({
+        const actions = catalogue.Search(query ?? C.AllActions).map(a => ({
             [C.ActionField]: a.ActionId,
             [C.MethodField]: a.Method,
             [C.PatternField]: a.Pattern,
@@ -223,12 +224,11 @@ export class ActCli
 
     private static ListingExit(listing: ApprovalListing): ExitCode
     {
-        const C = ActCli
         if (listing.Errors.length === 0)
         {
             return ExitCode.Executed
         }
-        return listing.Errors.some(e => e.Error.startsWith(C.AuthErrorPrefix)) ? ExitCode.Auth : ExitCode.Error
+        return listing.Errors.some(e => e.Auth) ? ExitCode.Auth : ExitCode.Error
     }
 
     private async InvokeAction(runner: ActRunner, console: string, positionals: string[], values: Record<string, unknown>): Promise<ExitCode>
@@ -272,7 +272,7 @@ export class ActCli
         {
             parts.push(C.BodyFileFlag, bodyFile)
         }
-        parts.push(C.ApprovalFlag, outcome.Approval?.Id ?? '')
+        parts.push(C.ApprovalFlag, outcome.Approval?.Id ?? C.NoApprovalId)
         const config = values[C.ConfigOption] as string | undefined
         if (config !== undefined)
         {

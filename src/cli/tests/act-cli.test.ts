@@ -434,6 +434,18 @@ test('approvals across every console exits 0 and reports a failing console under
     assert.equal(JSON.parse(io.Out).errors.length, 1)
 })
 
+test('approvals across every console reports a list with an unparseable date as an error entry, never crashing', async () =>
+{
+    const fake = new FakeConsole()
+    fake.ListBody = { approvals: [{ id: 'ap_1', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z', submittedAt: 'garbage' }] }
+    const { cli, io } = await BuildCli(fake)
+
+    const code = await cli.Run(['approvals'])
+
+    assert.equal(code, ExitCode.Executed)
+    assert.deepEqual(JSON.parse(io.Out), { approvals: [], errors: [{ console: 'platform', error: 'Error: ApprovalView: malformed approval document' }] })
+})
+
 test('--help prints usage to stdout and exits 0', async () =>
 {
     const fake = new FakeConsole()

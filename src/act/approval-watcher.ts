@@ -73,7 +73,7 @@ export class ApprovalView
         Object.freeze(this)
     }
 
-    /** Parse the approval view, refusing an unknown status. `preview` is intentionally ignored. */
+    /** Parse the approval view, refusing an unknown status or an absent / unparseable timestamp. `preview` is intentionally ignored. */
     public static FromBody(body: unknown): ApprovalView
     {
         const V = ApprovalView
@@ -93,22 +93,17 @@ export class ApprovalView
         {
             throw new Error(V.BadStatus + String(status))
         }
-        const resolvedBy = V.Str(fields[V.ResolvedByField])
-        const reason = V.Str(fields[V.ReasonField])
-        const ticket = V.Str(fields[V.TicketExpiresAtField])
-        const submittedAt = V.Str(fields[V.SubmittedAtField])
-        const resolvedAt = V.Str(fields[V.ResolvedAtField])
         return new ApprovalView(
             id,
             status,
             action,
-            new Date(V.Str(fields[V.ExpiresAtField]) ?? ''),
-            resolvedBy,
-            reason,
-            ticket === undefined ? undefined : new Date(ticket),
+            V.RequiredDate(fields[V.ExpiresAtField]),
+            V.Str(fields[V.ResolvedByField]),
+            V.Str(fields[V.ReasonField]),
+            V.OptionalDate(fields[V.TicketExpiresAtField]),
             V.Str(fields[V.LinkField]),
-            submittedAt === undefined ? undefined : new Date(submittedAt),
-            resolvedAt === undefined ? undefined : new Date(resolvedAt))
+            V.OptionalDate(fields[V.SubmittedAtField]),
+            V.OptionalDate(fields[V.ResolvedAtField]))
     }
 
     /** The stable camelCase projection for output (the CLI and ActOutcome), omitting undefined values and never carrying preview. */
@@ -151,6 +146,33 @@ export class ApprovalView
     private static Str(value: unknown): string | undefined
     {
         return typeof value === 'string' && value.length > 0 ? value : undefined
+    }
+
+    /** A timestamp the view cannot do without: absent or unparseable is a malformed document (never a later RangeError). */
+    private static RequiredDate(value: unknown): Date
+    {
+        const date = ApprovalView.OptionalDate(value)
+        if (date === undefined)
+        {
+            throw new Error(ApprovalView.Malformed)
+        }
+        return date
+    }
+
+    /** An optional timestamp: absent is undefined, present-but-unparseable is a malformed document. */
+    private static OptionalDate(value: unknown): Date | undefined
+    {
+        const text = ApprovalView.Str(value)
+        if (text === undefined)
+        {
+            return undefined
+        }
+        const date = new Date(text)
+        if (Number.isNaN(date.getTime()))
+        {
+            throw new Error(ApprovalView.Malformed)
+        }
+        return date
     }
 }
 

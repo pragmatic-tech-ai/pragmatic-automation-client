@@ -1,6 +1,6 @@
 import type { ActConfig, ConsoleProfile } from './act-config.js'
 import { AutomationClient } from '../automation-client.js'
-import { ConsoleClient } from '../console/console-client.js'
+import { ConsoleAuthError, ConsoleClient } from '../console/console-client.js'
 import { KmsEcSigner } from '../credential/kms-ec-signer.js'
 import type { IEcSigner } from '../crypto/ec-signer.js'
 import { OidcDiscovery } from './oidc-discovery.js'
@@ -27,11 +27,15 @@ export interface ConsoleAction
     Action: CatalogueAction
 }
 
-/** A console that could not be read (unreachable, refused, malformed); `Error` is the error's name and message only. */
+/**
+ * A console that could not be read (unreachable, refused, malformed); `Error` is the error's name and message only, and
+ * `Auth` is true only when the console rejected the bearer (a `ConsoleAuthError`), so a face can map it to its auth exit.
+ */
 export interface ConsoleError
 {
     Console: string
     Error: string
+    Auth: boolean
 }
 
 /** A console whose catalogue could not be read (the Lane E name, kept for compatibility). */
@@ -81,6 +85,8 @@ export class ActRunner
     private static readonly ApprovalsPrefix = '/api/automation/approvals/'
     private static readonly ApprovalsListPath = '/api/automation/approvals'
     private static readonly StatusQuery = '?status='
+    private static readonly NoQuery = ''
+    private static readonly NoArea = ''
     private static readonly ApprovalsField = 'approvals'
     private static readonly MalformedList = 'ActRunner: malformed approvals list'
     private static readonly IdSeparator = '.'
@@ -162,7 +168,7 @@ export class ActRunner
     public async Approvals(status?: ApprovalState, console?: string): Promise<ApprovalListing>
     {
         const R = ActRunner
-        const query = status === undefined ? '' : R.StatusQuery + encodeURIComponent(ApprovalStates.Parse(status))
+        const query = status === undefined ? R.NoQuery : R.StatusQuery + encodeURIComponent(ApprovalStates.Parse(status))
         const result = await this.FanOut(console, async name =>
         {
             const client = await this.ClientFor(name)
@@ -191,7 +197,7 @@ export class ActRunner
             catch (err)
             {
                 const text = err instanceof Error ? err.name + R.ErrorSeparator + err.message : R.UnknownError
-                return { Items: [], Errors: [{ Console: name, Error: text }] }
+                return { Items: [], Errors: [{ Console: name, Error: text, Auth: err instanceof ConsoleAuthError }] }
             }
         }))
         return {
@@ -332,7 +338,7 @@ export class ActRunner
     private static Unknown(actionId: string, catalogue: ActionCatalogue): string
     {
         const R = ActRunner
-        const area = actionId.split(R.IdSeparator)[1] ?? ''
+        const area = actionId.split(R.IdSeparator)[1] ?? R.NoArea
         const matches = catalogue.Search(area).map(a => a.ActionId).slice(0, R.MaxSuggestions)
         const tail = matches.length > 0 ? R.DidYouMean + matches.join(', ') : R.NoMatches
         return R.UnknownAction + actionId + tail
