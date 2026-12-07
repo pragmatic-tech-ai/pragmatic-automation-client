@@ -32,6 +32,9 @@ class FakeConsole implements IHttpTransport
 {
     public readonly Sends: Array<{ Method: string, Path: string, Body: Uint8Array | undefined, Approval: string | undefined }> = []
     public Approval: unknown = undefined
+    public ListStatus = 200
+    public ListBody: unknown = { approvals: [] }
+    public readonly ListQueries: string[] = []
     public OnAction: (method: string, path: string, body: Uint8Array | undefined, approval: string | undefined) => Reply = () => ({ status: 200, body: { applied: true } })
 
     public async PostForm(): Promise<HttpResponse>
@@ -41,9 +44,15 @@ class FakeConsole implements IHttpTransport
 
     public async Send(method: string, url: string, body: Uint8Array | undefined, _bearer: string, headers?: ReadonlyMap<string, string>): Promise<HttpResponse>
     {
-        const path = new URL(url).pathname
+        const parsed = new URL(url)
+        const path = parsed.pathname
         const approval = headers?.get('Pragmatic-Approval') ?? undefined
         this.Sends.push({ Method: method, Path: path, Body: body, Approval: approval })
+        if (method === 'GET' && path === '/api/automation/approvals')
+        {
+            this.ListQueries.push(parsed.search)
+            return new HttpResponse(this.ListStatus, this.ListBody)
+        }
         if (method === 'GET' && path === ActionsPath)
         {
             return new HttpResponse(200, { actions: Catalogue })
@@ -54,6 +63,20 @@ class FakeConsole implements IHttpTransport
         }
         const reply = this.OnAction(method, path, body, approval)
         return new HttpResponse(reply.status, reply.body)
+    }
+}
+
+/** The own-approvals entries the CLI fakes serve, as the console serialises them (with a preview the client must drop). */
+class OwnList
+{
+    public static readonly Link = 'https://admin.pragmatic-tech.ai/approvals/ap_1'
+
+    public static Body(preview: string): unknown
+    {
+        return { approvals: [
+            { id: 'ap_1', status: 'approved', action: 'platform.tenants.suspend', method: 'POST', path: '/api/tenants/t1/suspend', preview, submittedAt: '2026-12-06T00:00:00.000Z', expiresAt: '2026-12-13T00:00:00.000Z', resolvedBy: 'owner@pragmatic-tech.ai', resolvedAt: '2026-12-06T02:00:00.000Z', ticketExpiresAt: '2026-12-07T00:00:00.000Z', link: OwnList.Link },
+            { id: 'ap_2', status: 'pending', action: 'platform.tenants.suspend', method: 'POST', path: '/api/tenants/t2/suspend', preview, submittedAt: '2026-12-06T01:00:00.000Z', expiresAt: '2026-12-13T00:00:00.000Z' },
+        ] }
     }
 }
 
@@ -294,6 +317,123 @@ test('the approval subcommand prints the view without preview', async () =>
     assert.equal(io.Out.includes('SECRET-PREVIEW'), false)
 })
 
+test('the approvals subcommand lists the console own approvals with their links, never the preview', async () =>
+{
+    const fake = new FakeConsole()
+    fake.ListBody = OwnList.Body('SECRET-PREVIEW')
+    const { cli, io } = await BuildCli(fake)
+
+    const code = await cli.Run(['platform', 'approvals'])
+
+    assert.equal(code, ExitCode.Executed)
+    const out = JSON.parse(io.Out)
+    assert.equal(out.console, 'platform')
+    assert.deepEqual(out.errors, [])
+    assert.deepEqual(out.approvals.map((a: { console: string, id: string, status: string }) => a.console + ':' + a.id + ':' + a.status), ['platform:ap_1:approved', 'platform:ap_2:pending'])
+    assert.equal(out.approvals[0].link, OwnList.Link)
+    assert.equal(out.approvals[0].resolvedAt, '2026-12-06T02:00:00.000Z')
+    assert.equal('link' in out.approvals[1], false)
+    assert.equal(io.Out.includes('SECRET-PREVIEW'), false)
+    assert.equal(io.Out.includes('"preview"'), false)
+    assert.deepEqual(fake.ListQueries, [''])
+})
+
+test('approvals with no console lists every console', async () =>
+{
+    const fake = new FakeConsole()
+    fake.ListBody = OwnList.Body('{}')
+    const { cli, io } = await BuildCli(fake)
+
+    const code = await cli.Run(['approvals'])
+
+    assert.equal(code, ExitCode.Executed)
+    const out = JSON.parse(io.Out)
+    assert.equal('console' in out, false)
+    assert.equal(out.approvals.length, 2)
+    assert.deepEqual(out.errors, [])
+})
+
+test('approvals --status passes the status filter to the console', async () =>
+{
+    const fake = new FakeConsole()
+    const { cli } = await BuildCli(fake)
+
+    const code = await cli.Run(['platform', 'approvals', '--status', 'pending'])
+
+    assert.equal(code, ExitCode.Executed)
+    assert.deepEqual(fake.ListQueries, ['?status=pending'])
+})
+
+test('approvals --status outside the five exits 64 before any console call', async () =>
+{
+    for (const argv of [['platform', 'approvals', '--status', 'bogus'], ['approvals', '--status', 'Pending']])
+    {
+        const fake = new FakeConsole()
+        const { cli, io } = await BuildCli(fake)
+
+        const code = await cli.Run(argv)
+
+        assert.equal(code, ExitCode.Usage, argv.join(' '))
+        assert.equal(fake.Sends.length, 0)
+        assert.match(io.Err, /status/)
+    }
+})
+
+test('--status on a command other than approvals, or extra approvals arguments, exits 64', async () =>
+{
+    for (const argv of [['platform', 'tenants', 'resume', '--param', 'id=t1', '--status', 'pending'], ['platform', 'approvals', 'extra'], ['approvals', 'extra', 'more']])
+    {
+        const fake = new FakeConsole()
+        const { cli } = await BuildCli(fake)
+
+        const code = await cli.Run(argv)
+
+        assert.equal(code, ExitCode.Usage, argv.join(' '))
+        assert.equal(fake.Sends.length, 0)
+    }
+})
+
+test('approvals on one console whose bearer is rejected exits 77', async () =>
+{
+    const fake = new FakeConsole()
+    fake.ListStatus = 401
+    fake.ListBody = { error: 'invalid_token' }
+    const { cli, io } = await BuildCli(fake)
+
+    const code = await cli.Run(['platform', 'approvals'])
+
+    assert.equal(code, ExitCode.Auth)
+    assert.equal(JSON.parse(io.Out).errors[0].console, 'platform')
+})
+
+test('approvals on one older console (403) prints the error entry and exits 1, never crashing', async () =>
+{
+    const fake = new FakeConsole()
+    fake.ListStatus = 403
+    fake.ListBody = { error: 'forbidden' }
+    const { cli, io } = await BuildCli(fake)
+
+    const code = await cli.Run(['platform', 'approvals'])
+
+    assert.equal(code, ExitCode.Error)
+    const out = JSON.parse(io.Out)
+    assert.deepEqual(out.approvals, [])
+    assert.deepEqual(out.errors, [{ console: 'platform', error: 'ConsoleCallError: ConsoleClient: unexpected console status 403' }])
+})
+
+test('approvals across every console exits 0 and reports a failing console under errors', async () =>
+{
+    const fake = new FakeConsole()
+    fake.ListStatus = 403
+    fake.ListBody = { error: 'forbidden' }
+    const { cli, io } = await BuildCli(fake)
+
+    const code = await cli.Run(['approvals'])
+
+    assert.equal(code, ExitCode.Executed)
+    assert.equal(JSON.parse(io.Out).errors.length, 1)
+})
+
 test('--help prints usage to stdout and exits 0', async () =>
 {
     const fake = new FakeConsole()
@@ -303,6 +443,7 @@ test('--help prints usage to stdout and exits 0', async () =>
 
     assert.equal(code, ExitCode.Executed)
     assert.match(io.Out, /pragmatic-act/)
+    assert.match(io.Out, /approvals \[--status <s>\]/)
 })
 
 test('an unknown console exits 64', async () =>
@@ -322,6 +463,8 @@ test('leak test: neither the service token nor the request body ever reaches std
         ['platform', 'tenants', 'suspend', '--param', 'id=t1', '--body-file', 'b.json'],
         ['platform', 'tenants', 'delete', '--param', 'id=t1', '--body-file', 'b.json'],
         ['platform', 'actions'],
+        ['platform', 'approvals'],
+        ['approvals', '--status', 'approved'],
     ]
     for (const argv of scenarios)
     {
@@ -330,6 +473,7 @@ test('leak test: neither the service token nor the request body ever reaches std
             argv.includes('suspend') && approval === undefined
                 ? ({ status: 202, body: { approval: { id: 'ap_1', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z' } } })
                 : ({ status: 200, body: { applied: true } })
+        fake.ListBody = OwnList.Body(SentinelBody)
         const { cli, io } = await BuildCli(fake)
         io.Files.set('b.json', Buffer.from(SentinelBody))
 
@@ -339,5 +483,6 @@ test('leak test: neither the service token nor the request body ever reaches std
         assert.equal(io.Err.includes(SentinelToken), false, 'token in stderr for ' + argv.join(' '))
         assert.equal(io.Out.includes('SENTINEL-BODY'), false, 'body in stdout for ' + argv.join(' '))
         assert.equal(io.Err.includes('SENTINEL-BODY'), false, 'body in stderr for ' + argv.join(' '))
+        assert.equal(io.Out.includes('"preview"'), false, 'preview key in stdout for ' + argv.join(' '))
     }
 })

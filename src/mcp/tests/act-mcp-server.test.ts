@@ -5,7 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ActRunner } from '../../act/act-runner.js'
 import { ActMcpServer } from '../act-mcp-server.js'
-import { ActStack } from '../../tests/act-fakes.js'
+import { ActStack, DeadConsole } from '../../tests/act-fakes.js'
 
 /** The wiring and assertion helpers for the MCP tests, kept as a class so the test module declares no free functions or data. */
 class McpTestHarness
@@ -13,6 +13,7 @@ class McpTestHarness
     public static readonly SentinelBody = { code: 'SENTINEL-BODY-91c2' }
     public static readonly SentinelBodyMarker = 'SENTINEL-BODY-91c2'
     public static readonly SentinelTokenControl = 'SENTINEL-TOKEN-7f3a'
+    public static readonly Instructions = 'Pragmatic act: when invoke returns queued, show the owner the approval link (outcome.approval.link) so they can approve it in the console as themselves; never claim a queued action ran. At the start of a session, call list_approvals once and tell the owner which approvals were resolved (approved, refused, expired) or are still pending since you last checked, with their links. To run an approved action, call invoke again with the same arguments plus approval_id.'
 
     private static readonly ClientName = 'test'
     private static readonly ClientVersion = '0'
@@ -64,7 +65,7 @@ class McpTestHarness
     }
 }
 
-test('tools/list returns exactly the three tools with their input schemas', async () =>
+test('tools/list returns exactly the four tools with their input schemas', async () =>
 {
     const stack = await ActStack.Start()
     try
@@ -72,7 +73,7 @@ test('tools/list returns exactly the three tools with their input schemas', asyn
         const client = await McpTestHarness.Connect(stack.Runner())
         const listed = await client.listTools()
         const names = listed.tools.map(t => t.name).sort()
-        assert.deepEqual(names, ['get_approval', 'invoke', 'list_actions'])
+        assert.deepEqual(names, ['get_approval', 'invoke', 'list_actions', 'list_approvals'])
 
         const byName = new Map(listed.tools.map(t => [t.name, t.inputSchema as { properties?: Record<string, unknown>, required?: string[] }]))
 
@@ -87,6 +88,11 @@ test('tools/list returns exactly the three tools with their input schemas', asyn
         const approval = byName.get('get_approval')!
         assert.deepEqual(Object.keys(approval.properties ?? {}).sort(), ['approval_id', 'console'])
         assert.deepEqual((approval.required ?? []).sort(), ['approval_id', 'console'])
+
+        const approvals = byName.get('list_approvals')! as { properties?: Record<string, { enum?: string[] }>, required?: string[] }
+        assert.deepEqual(Object.keys(approvals.properties ?? {}).sort(), ['console', 'status'])
+        assert.deepEqual((approvals.required ?? []).sort(), [])
+        assert.deepEqual([...(approvals.properties?.status?.enum ?? [])].sort(), ['approved', 'expired', 'pending', 'refused', 'used'])
 
         await client.close()
     }
@@ -271,6 +277,117 @@ test('a queued invoke from an older console (no link) falls back to the console 
     }
 })
 
+test('the server announces the exact ping-on-return and show-the-link instructions', async () =>
+{
+    const stack = await ActStack.Start()
+    try
+    {
+        const client = await McpTestHarness.Connect(stack.Runner())
+        assert.equal(client.getInstructions(), McpTestHarness.Instructions)
+        await client.close()
+    }
+    finally
+    {
+        await stack.Stop()
+    }
+})
+
+test('list_approvals lists the caller own approvals with their links, filtered by status and console, never the preview', async () =>
+{
+    const stack = await ActStack.Start()
+    try
+    {
+        stack.ApprovalLink = 'https://admin.pragmatic-tech.ai/approvals/ap_x'
+        const client = await McpTestHarness.Connect(stack.Runner())
+
+        const empty = McpTestHarness.Structured(await McpTestHarness.Call(client, 'list_approvals', {}))
+        assert.deepEqual(empty, { approvals: [], errors: [] })
+
+        const queued = McpTestHarness.Structured(await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' }, body: { reason: 'cleanup' } }))
+        const id = (queued.approval as { id: string }).id
+
+        const pending = McpTestHarness.Structured(await McpTestHarness.Call(client, 'list_approvals', { status: 'pending', console: 'platform' }))
+        const entries = pending.approvals as Record<string, unknown>[]
+        assert.equal(entries.length, 1)
+        assert.equal(entries[0].console, 'platform')
+        assert.equal(entries[0].id, id)
+        assert.equal(entries[0].status, 'pending')
+        assert.equal(entries[0].link, stack.ApprovalLink)
+        assert.equal(entries[0].submittedAt, '2026-12-06T00:00:00.000Z')
+        assert.equal('preview' in entries[0], false)
+        assert.deepEqual(pending.errors, [])
+
+        const approved = McpTestHarness.Structured(await McpTestHarness.Call(client, 'list_approvals', { status: 'approved' }))
+        assert.deepEqual(approved.approvals, [])
+
+        await client.close()
+    }
+    finally
+    {
+        await stack.Stop()
+    }
+})
+
+test('list_approvals across three consoles — one older (403), one unreachable — lists the third and reports two name-and-message errors', async () =>
+{
+    const fresh = await ActStack.Start()
+    const old = await ActStack.Start()
+    const dead = await DeadConsole.Start()
+    try
+    {
+        old.OwnListForbidden = true
+        fresh.ApprovalLink = 'https://admin.pragmatic-tech.ai/approvals/ap_f'
+        const runner = ActStack.FleetRunner([['old', old], ['down', dead.Url()], ['fresh', fresh]])
+        const client = await McpTestHarness.Connect(runner)
+        const queued = McpTestHarness.Structured(await McpTestHarness.Call(client, 'invoke', { console: 'fresh', action: ActStack.SupervisedAction, params: { id: 't1' } }))
+        assert.equal(queued.kind, 'queued')
+
+        const result = McpTestHarness.Structured(await McpTestHarness.Call(client, 'list_approvals', {}))
+        const approvals = result.approvals as Record<string, unknown>[]
+        assert.deepEqual(approvals.map(a => a.console), ['fresh'])
+        assert.equal(approvals[0].link, fresh.ApprovalLink)
+        const errors = result.errors as Record<string, unknown>[]
+        assert.deepEqual(errors.map(e => e.console), ['old', 'down'])
+        for (const error of errors)
+        {
+            assert.deepEqual(Object.keys(error).sort(), ['console', 'error'])
+            assert.equal(typeof error.error, 'string')
+        }
+        assert.equal(errors[0].error, 'ConsoleCallError: ConsoleClient: unexpected console status 403')
+        assert.match(errors[1].error as string, /^TypeError: /)
+
+        await client.close()
+    }
+    finally
+    {
+        await fresh.Stop()
+        await old.Stop()
+        await dead.Stop()
+    }
+})
+
+test('list_approvals with a status outside the five, or an unknown console, is isError before any console call', async () =>
+{
+    const stack = await ActStack.Start()
+    try
+    {
+        const client = await McpTestHarness.Connect(stack.Runner())
+        stack.LastBearer = ''
+
+        const badStatus = await McpTestHarness.Call(client, 'list_approvals', { status: 'bogus' })
+        assert.equal(badStatus.isError, true)
+        const unknownConsole = McpTestHarness.ErrorText(await McpTestHarness.Call(client, 'list_approvals', { console: 'ghost' }))
+        assert.ok(unknownConsole.includes('ghost'), 'names the unknown console')
+
+        assert.equal(stack.LastBearer, '', 'no console call was made')
+        await client.close()
+    }
+    finally
+    {
+        await stack.Stop()
+    }
+})
+
 test('bad args surface as isError and make no mutating call', async () =>
 {
     const stack = await ActStack.Start()
@@ -328,8 +445,16 @@ test('the sentinel body appears only in an executed response, and the real beare
         const view = await H.Call(client, 'get_approval', { console: 'platform', approval_id: approvalId })
         const redeemed = await H.Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' }, body: H.SentinelBody, approval_id: approvalId })
         const errored = await H.Call(client, 'invoke', { console: 'ghost', action: ActStack.AutonomousAction, body: H.SentinelBody })
+        const listed = await H.Call(client, 'list_approvals', {})
+        const listedOne = await H.Call(client, 'list_approvals', { console: 'platform', status: 'used' })
+        for (const list of [listed, listedOne])
+        {
+            const entries = H.Structured(list).approvals as Record<string, unknown>[]
+            assert.equal(entries.length, 1, 'the own list carried the approval')
+            assert.equal(entries.some(e => 'preview' in e), false, 'no preview key in list_approvals output')
+        }
 
-        for (const result of [executed, queued, view, redeemed, errored])
+        for (const result of [executed, queued, view, redeemed, errored, listed, listedOne])
         {
             if (result.isError === true)
             {
@@ -354,8 +479,8 @@ test('the sentinel body appears only in an executed response, and the real beare
     finally
     {
         process.stderr.write = original
+        await stack.Stop()
     }
-    await stack.Stop()
 
     const forbidden = everywhereElse.join('\n') + '\n' + captured
     const everything = forbidden + '\n' + executedBodies.join('\n')
