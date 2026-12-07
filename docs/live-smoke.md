@@ -16,7 +16,7 @@ coordinator's public JWK is registered on the realm service account.
   holds `roles/cloudkms.signerVerifier` and viewer on that key only.
 - **SA key file**: the `claude-admin` key JSON at `$HOME/.secrets/gcp-pragmatic-identity.json` (project `pragmatic-ops`).
   This is the ONLY credential path — never ADC, never `GOOGLE_APPLICATION_CREDENTIALS`.
-- **Realm**: the staff realm `pragmatic-001`, issuer `https://login.pragmatic-tech.ai/realms/pragmatic-001`, token
+- **Realm**: the staff realm `pragmatic-001`, issuer `https://pragmatic-001-mbtn-idp.hives.pragmatic-tech.ai/realms/pragmatic-001`, token
   endpoint `<issuer>/protocol/openid-connect/token`. The coordinator service account (`client_id` `coordinator`) is
   enabled and carries the public JWK whose RFC 7638 thumbprint matches the KMS key's public key (`KmsEcSigner.Kid`).
 - **Console**: platform admin at `https://admin.pragmatic-tech.ai` (mesh-only — run from mesh node `dev`), resource
@@ -44,7 +44,7 @@ import { AutomationClient, ConsoleClient, KmsEcSigner, KmsSettings } from '@prag
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-const issuer = 'https://login.pragmatic-tech.ai/realms/pragmatic-001'
+const issuer = 'https://pragmatic-001-mbtn-idp.hives.pragmatic-tech.ai/realms/pragmatic-001'
 const tokenEndpoint = issuer + '/protocol/openid-connect/token'
 const resource = 'pragmatic-platform-admin'
 const consoleBaseUrl = 'https://admin.pragmatic-tech.ai'
@@ -155,3 +155,16 @@ MCP smoke, with the platform console on **shared 0.39+** (an older console still
 5. **Mixed fleet (optional).** If a configured console is still on 0.38, `list_approvals` lists the others and
    reports that console under `errors` as `ConsoleCallError: ConsoleClient: unexpected console status 403` — never a
    crash.
+
+## Run record
+
+- **2026-12-07:** the credential chain and the CLI, against platform-admin 0.1.28 with client 0.4.1. Every expectation
+  above held:
+  - the catalogue returned 49 actions;
+  - an autonomous action executed (200);
+  - a None action was refused locally (exit 2);
+  - a supervised action queued with a link, approved by the owner through the signed-out deep link, then
+    `executed`, then `conflict`/`used` (exit 6);
+  - the audit names `agent:coordinator`.
+
+  The first attempt found the KMS quota bug fixed in 0.4.1.
