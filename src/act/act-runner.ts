@@ -257,7 +257,7 @@ export class ActRunner
     private static ViewOf(approval: QueuedApproval, requestedAction: string): ApprovalView
     {
         const state = (Object.values(ApprovalState) as string[]).includes(approval.Status) ? approval.Status as ApprovalState : ApprovalState.Pending
-        return new ApprovalView(approval.Id, state, approval.ActionId ?? requestedAction, approval.ExpiresAt, undefined, undefined, undefined)
+        return new ApprovalView(approval.Id, state, approval.ActionId ?? requestedAction, approval.ExpiresAt, undefined, undefined, undefined, approval.Link)
     }
 
     private static Unknown(actionId: string, catalogue: ActionCatalogue): string

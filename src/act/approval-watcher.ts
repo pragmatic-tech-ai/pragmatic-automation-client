@@ -9,9 +9,10 @@ export enum ApprovalState
 }
 
 /**
- * The lean client projection of an approval, parsed from `GET /api/automation/approvals/:id`. It keeps only what the
- * core needs — id, state, the action, the lifetimes and the resolution — and deliberately drops `preview`: the client
- * never needs it, and it may carry redacted Sensitive data. An unknown status is refused.
+ * The lean client projection of an approval, parsed from `GET /api/automation/approvals/:id` (or one entry of the own
+ * list). It keeps only what the core needs — id, state, the action, the lifetimes, the resolution and the console `link`
+ * the owner opens to approve it (absent from an older console; shown, never fetched) — and deliberately drops
+ * `preview`: the client never needs it, and it may carry redacted Sensitive data. An unknown status is refused.
  */
 export class ApprovalView
 {
@@ -22,6 +23,7 @@ export class ApprovalView
     private static readonly ResolvedByField = 'resolvedBy'
     private static readonly ReasonField = 'reason'
     private static readonly TicketExpiresAtField = 'ticketExpiresAt'
+    private static readonly LinkField = 'link'
     private static readonly Malformed = 'ApprovalView: malformed approval document'
     private static readonly BadStatus = 'ApprovalView: unknown approval status: '
 
@@ -32,7 +34,8 @@ export class ApprovalView
         public readonly ExpiresAt: Date,
         public readonly ResolvedBy: string | undefined,
         public readonly Reason: string | undefined,
-        public readonly TicketExpiresAt: Date | undefined)
+        public readonly TicketExpiresAt: Date | undefined,
+        public readonly Link?: string)
     {
         Object.freeze(this)
     }
@@ -67,7 +70,8 @@ export class ApprovalView
             new Date(V.Str(fields[V.ExpiresAtField]) ?? ''),
             resolvedBy,
             reason,
-            ticket === undefined ? undefined : new Date(ticket))
+            ticket === undefined ? undefined : new Date(ticket),
+            V.Str(fields[V.LinkField]))
     }
 
     /** The stable camelCase projection for output (the CLI and ActOutcome), omitting undefined values and never carrying preview. */
@@ -91,6 +95,10 @@ export class ApprovalView
         if (this.TicketExpiresAt !== undefined)
         {
             json[V.TicketExpiresAtField] = this.TicketExpiresAt.toISOString()
+        }
+        if (this.Link !== undefined)
+        {
+            json[V.LinkField] = this.Link
         }
         return json
     }

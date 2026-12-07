@@ -219,6 +219,58 @@ test('supervised: queue, approve, redeem a reordered body executes once, then a 
     }
 })
 
+test('a queued invoke shows the owner the console link in next and on the approval', async () =>
+{
+    const stack = await ActStack.Start()
+    try
+    {
+        stack.ApprovalLink = 'https://admin.pragmatic-tech.ai/approvals/ap_link'
+        const client = await McpTestHarness.Connect(stack.Runner())
+
+        const queued = McpTestHarness.Structured(await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' } }))
+        assert.equal(queued.kind, 'queued')
+        const approval = queued.approval as { id: string, link: string }
+        assert.equal(approval.link, stack.ApprovalLink)
+        const next = queued.next as string
+        assert.ok(next.includes(stack.ApprovalLink), 'next shows the link')
+        assert.ok(next.includes(approval.id), 'next carries the approval id')
+
+        const view = McpTestHarness.Structured(await McpTestHarness.Call(client, 'get_approval', { console: 'platform', approval_id: approval.id }))
+        assert.equal(view.link, stack.ApprovalLink)
+        assert.equal('preview' in view, false)
+
+        await client.close()
+    }
+    finally
+    {
+        await stack.Stop()
+    }
+})
+
+test('a queued invoke from an older console (no link) falls back to the console URL plus the id, never undefined', async () =>
+{
+    const stack = await ActStack.Start()
+    try
+    {
+        const client = await McpTestHarness.Connect(stack.Runner())
+
+        const result = await McpTestHarness.Call(client, 'invoke', { console: 'platform', action: ActStack.SupervisedAction, params: { id: 't1' } })
+        const queued = McpTestHarness.Structured(result)
+        assert.equal(queued.kind, 'queued')
+        const approval = queued.approval as Record<string, unknown>
+        assert.equal('link' in approval, false)
+        const next = queued.next as string
+        assert.ok(next.includes('https://admin.pragmatic-tech.ai') && next.includes(approval.id as string), next)
+        assert.equal(JSON.stringify(result).includes('undefined'), false)
+
+        await client.close()
+    }
+    finally
+    {
+        await stack.Stop()
+    }
+})
+
 test('bad args surface as isError and make no mutating call', async () =>
 {
     const stack = await ActStack.Start()

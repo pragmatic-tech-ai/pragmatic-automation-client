@@ -49,6 +49,7 @@ export class ActCli
     private static readonly CeilingField = 'ceiling'
     private static readonly LevelField = 'level'
     private static readonly NextField = 'next'
+    private static readonly ApproveField = 'approve'
     private static readonly NoteField = 'note'
     private static readonly StdinNote = 'pipe the same body to stdin'
     private static readonly MsPerSecond = 1000
@@ -216,6 +217,11 @@ export class ActCli
             parts.push(C.ConfigFlag, config)
         }
         json[C.NextField] = parts.join(' ')
+        const approveAt = outcome.ApproveAt()
+        if (approveAt !== undefined)
+        {
+            json[C.ApproveField] = approveAt
+        }
         if (bodyFile === C.StdinMarker)
         {
             json[C.NoteField] = C.StdinNote

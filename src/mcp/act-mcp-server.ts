@@ -57,6 +57,8 @@ export class ActMcpServer
     private static readonly NextField = 'next'
 
     private static readonly EmptyQuery = ''
+    private static readonly ApprovePrefix = 'Show the owner where to approve it in the console, as themselves: '
+    private static readonly ApproveSuffix = '. '
     private static readonly NextPrefix = 'When approved, call invoke again with the same console, action, params and body, plus approval_id \''
     private static readonly NextSuffix = '\'. Check with get_approval.'
 
@@ -138,9 +140,10 @@ export class ActMcpServer
         {
             const outcome = await this.runner.InvokeValue(console, action, new Map(Object.entries(params ?? {})), body, { Wait: false, ApprovalId: approvalId })
             const json = outcome.ToJson()
-            if (outcome.Kind === OutcomeKind.Queued && outcome.Approval !== undefined)
+            const approveAt = outcome.ApproveAt()
+            if (outcome.Kind === OutcomeKind.Queued && outcome.Approval !== undefined && approveAt !== undefined)
             {
-                json[C.NextField] = C.NextMessage(outcome.Approval.Id)
+                json[C.NextField] = C.NextMessage(approveAt, outcome.Approval.Id)
             }
             return ToolResult.Of(json)
         }
@@ -163,9 +166,9 @@ export class ActMcpServer
         }
     }
 
-    private static NextMessage(approvalId: string): string
+    private static NextMessage(approveAt: string, approvalId: string): string
     {
         const C = ActMcpServer
-        return C.NextPrefix + approvalId + C.NextSuffix
+        return C.ApprovePrefix + approveAt + C.ApproveSuffix + C.NextPrefix + approvalId + C.NextSuffix
     }
 }

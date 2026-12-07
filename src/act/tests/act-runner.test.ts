@@ -152,6 +152,57 @@ test('a 202 with Wait false is queued, carrying the approval id', async () =>
     assert.equal(outcome.ServerAction, 'platform.tenants.suspend')
 })
 
+test('a 202 with a link carries it on the outcome approval and as the place to approve', async () =>
+{
+    const link = 'https://admin.pragmatic-tech.ai/approvals/ap_1'
+    const fake = new FakeConsole([SuspendEntry])
+    fake.OnAction = () => ({ status: 202, body: { approval: { id: 'ap_1', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z', link } } })
+    const runner = await BuildRunner(fake)
+
+    const outcome = await runner.Invoke('platform', 'platform.tenants.suspend', new Map([['id', 't1']]), undefined, { Wait: false })
+
+    assert.equal(outcome.Kind, OutcomeKind.Queued)
+    assert.equal(outcome.Approval?.Link, link)
+    assert.equal((outcome.ToJson().approval as Record<string, unknown>).link, link)
+    assert.equal(outcome.ApproveAt(), link)
+})
+
+test('a 202 without a link (an older console) is still queued and points at the console URL plus the approval id', async () =>
+{
+    const fake = new FakeConsole([SuspendEntry])
+    fake.OnAction = () => ({ status: 202, body: { approval: { id: 'ap_1', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z' } } })
+    const runner = await BuildRunner(fake)
+
+    const outcome = await runner.Invoke('platform', 'platform.tenants.suspend', new Map([['id', 't1']]), undefined, { Wait: false })
+
+    assert.equal(outcome.Kind, OutcomeKind.Queued)
+    assert.equal(outcome.Approval?.Link, undefined)
+    assert.equal('link' in (outcome.ToJson().approval as Record<string, unknown>), false)
+    const at = outcome.ApproveAt() ?? ''
+    assert.ok(at.includes(ConsoleUrl) && at.includes('ap_1'), at)
+    assert.equal(at.includes('undefined'), false)
+    assert.equal(JSON.stringify(outcome.ToJson()).includes('undefined'), false)
+})
+
+test('ApproveAt is undefined for an outcome that carries no approval', () =>
+{
+    assert.equal(ActOutcome.Executed('platform', ConsoleUrl, 'platform.tenants.resume', 200, {}).ApproveAt(), undefined)
+})
+
+test('a 202 with Wait that times out keeps the 202 link on the queued outcome', async () =>
+{
+    const link = 'https://admin.pragmatic-tech.ai/approvals/ap_1'
+    const fake = new FakeConsole([SuspendEntry])
+    fake.Approval = PendingView()
+    fake.OnAction = () => ({ status: 202, body: { approval: { id: 'ap_1', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z', link } } })
+    const runner = await BuildRunner(fake)
+
+    const outcome = await runner.Invoke('platform', 'platform.tenants.suspend', new Map([['id', 't1']]), undefined, { Wait: true, PollMs: 5, TimeoutMs: 12 })
+
+    assert.equal(outcome.Kind, OutcomeKind.Queued)
+    assert.equal(outcome.Approval?.Link, link)
+})
+
 test('a 202 with Wait, then approved, redeems exactly once with the header and a byte-identical body, then executes', async () =>
 {
     const fake = new FakeConsole([SuspendEntry])

@@ -130,6 +130,37 @@ test('a queued action exits 3 and prints next with --approval', async () =>
     assert.match(out.next, /platform tenants suspend/)
 })
 
+test('a queued action with a console link prints it as approve, keeping next the exact re-run command', async () =>
+{
+    const link = 'https://admin.pragmatic-tech.ai/approvals/ap_42'
+    const fake = new FakeConsole()
+    fake.OnAction = () => ({ status: 202, body: { approval: { id: 'ap_42', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z', link } } })
+    const { cli, io } = await BuildCli(fake)
+
+    const code = await cli.Run(['platform', 'tenants', 'suspend', '--param', 'id=t1'])
+
+    assert.equal(code, ExitCode.Queued)
+    const out = JSON.parse(io.Out)
+    assert.equal(out.approval.link, link)
+    assert.equal(out.approve, link)
+    assert.equal(out.next, 'pragmatic-act platform tenants suspend --param id=t1 --approval ap_42')
+})
+
+test('a queued action from an older console (no link) points approve at the console URL plus the id, never undefined', async () =>
+{
+    const fake = new FakeConsole()
+    fake.OnAction = () => ({ status: 202, body: { approval: { id: 'ap_42', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z' } } })
+    const { cli, io } = await BuildCli(fake)
+
+    const code = await cli.Run(['platform', 'tenants', 'suspend', '--param', 'id=t1'])
+
+    assert.equal(code, ExitCode.Queued)
+    const out = JSON.parse(io.Out)
+    assert.ok(out.approve.includes(ConsoleUrl) && out.approve.includes('ap_42'), out.approve)
+    assert.equal(io.Out.includes('undefined'), false)
+    assert.equal(io.Err.includes('undefined'), false)
+})
+
 test('an approval refused by the human exits 4', async () =>
 {
     const fake = new FakeConsole()

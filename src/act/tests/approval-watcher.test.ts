@@ -103,3 +103,16 @@ test('ApprovalView.FromBody keeps the lean subset and drops preview', () =>
     assert.equal((view as unknown as Record<string, unknown>).Preview, undefined)
     assert.equal((view as unknown as Record<string, unknown>).preview, undefined)
 })
+
+test('ApprovalView carries the console link through FromBody and ToJson, never the preview', () =>
+{
+    const link = 'https://admin.pragmatic-tech.ai/approvals/' + Id
+    const view = ApprovalView.FromBody({ ...PendingBody() as object, preview: 'SECRET-PREVIEW', link })
+
+    assert.equal(view.Link, link)
+    const json = view.ToJson()
+    assert.equal(json.link, link)
+    assert.equal('preview' in json, false)
+    assert.equal(JSON.stringify(json).includes('SECRET-PREVIEW'), false)
+    assert.equal('link' in ApprovalView.FromBody(PendingBody()).ToJson(), false, 'no link key when the console sent none')
+})

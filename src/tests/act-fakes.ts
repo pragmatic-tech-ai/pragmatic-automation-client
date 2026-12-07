@@ -64,6 +64,8 @@ export class ActStack
     public LastApprovalId = ''
     public LastBearer = ''
     public MutatingCalls = 0
+    /** The console link the 202 and the approval view carry; undefined emulates an older (0.38) console that sends none. */
+    public ApprovalLink: string | undefined = undefined
     private approval: StoredApproval | undefined
 
     private constructor(
@@ -214,6 +216,7 @@ export class ActStack
             expiresAt: '2026-12-13T00:00:00.000Z',
             resolvedBy: 'owner@pragmatic-tech.ai',
             ticketExpiresAt: this.approval.TicketExpiresAt,
+            link: this.ApprovalLink,
         })
     }
 
@@ -228,7 +231,7 @@ export class ActStack
         {
             this.LastApprovalId = 'ap_' + Math.random().toString(36).slice(2)
             this.approval = { Digest: digest, Status: S.PendingStatus }
-            S.Json(res, 202, { approval: { id: this.LastApprovalId, status: S.PendingStatus, action: S.SupervisedAction, expiresAt: '2026-12-13T00:00:00.000Z' } })
+            S.Json(res, 202, { approval: { id: this.LastApprovalId, status: S.PendingStatus, action: S.SupervisedAction, expiresAt: '2026-12-13T00:00:00.000Z', link: this.ApprovalLink } })
             return
         }
         if (this.approval === undefined || approvalId !== this.LastApprovalId)
