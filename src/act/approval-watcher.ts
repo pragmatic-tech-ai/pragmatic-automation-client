@@ -1,3 +1,5 @@
+import { ActUsageError } from './act-usage-error.js'
+
 /** The lifecycle state of an approval, as the server reports it. `Expired` is the server's derived terminal state. */
 export enum ApprovalState
 {
@@ -8,9 +10,36 @@ export enum ApprovalState
     Expired = 'expired',
 }
 
+/** The one home of the five approval states as a set: membership, and parsing a caller-supplied status filter. */
+export class ApprovalStates
+{
+    public static readonly All: readonly ApprovalState[] = Object.values(ApprovalState)
+    private static readonly BadState = 'ApprovalStates: status must be one of '
+    private static readonly ListSeparator = ', '
+    private static readonly GotSeparator = '; got: '
+
+    /** True when `raw` is exactly one of the five states. */
+    public static Is(raw: unknown): raw is ApprovalState
+    {
+        return (ApprovalStates.All as readonly unknown[]).includes(raw)
+    }
+
+    /** `raw` as a state, or an `ActUsageError` (a caller mistake, refused before any console call). */
+    public static Parse(raw: string): ApprovalState
+    {
+        const A = ApprovalStates
+        if (!A.Is(raw))
+        {
+            throw new ActUsageError(A.BadState + A.All.join(A.ListSeparator) + A.GotSeparator + raw)
+        }
+        return raw
+    }
+}
+
 /**
  * The lean client projection of an approval, parsed from `GET /api/automation/approvals/:id` (or one entry of the own
- * list). It keeps only what the core needs — id, state, the action, the lifetimes, the resolution and the console `link`
+ * list). It keeps only what the core needs — id, state, the action, the lifetimes and timestamps (submitted / resolved,
+ * so a session can tell what changed since it last checked), the resolution and the console `link`
  * the owner opens to approve it (absent from an older console; shown, never fetched) — and deliberately drops
  * `preview`: the client never needs it, and it may carry redacted Sensitive data. An unknown status is refused.
  */
@@ -24,6 +53,8 @@ export class ApprovalView
     private static readonly ReasonField = 'reason'
     private static readonly TicketExpiresAtField = 'ticketExpiresAt'
     private static readonly LinkField = 'link'
+    private static readonly SubmittedAtField = 'submittedAt'
+    private static readonly ResolvedAtField = 'resolvedAt'
     private static readonly Malformed = 'ApprovalView: malformed approval document'
     private static readonly BadStatus = 'ApprovalView: unknown approval status: '
 
@@ -35,7 +66,9 @@ export class ApprovalView
         public readonly ResolvedBy: string | undefined,
         public readonly Reason: string | undefined,
         public readonly TicketExpiresAt: Date | undefined,
-        public readonly Link?: string)
+        public readonly Link?: string,
+        public readonly SubmittedAt?: Date,
+        public readonly ResolvedAt?: Date)
     {
         Object.freeze(this)
     }
@@ -56,22 +89,26 @@ export class ApprovalView
         {
             throw new Error(V.Malformed)
         }
-        if (!(Object.values(ApprovalState) as string[]).includes(status as string))
+        if (!ApprovalStates.Is(status))
         {
             throw new Error(V.BadStatus + String(status))
         }
         const resolvedBy = V.Str(fields[V.ResolvedByField])
         const reason = V.Str(fields[V.ReasonField])
         const ticket = V.Str(fields[V.TicketExpiresAtField])
+        const submittedAt = V.Str(fields[V.SubmittedAtField])
+        const resolvedAt = V.Str(fields[V.ResolvedAtField])
         return new ApprovalView(
             id,
-            status as ApprovalState,
+            status,
             action,
             new Date(V.Str(fields[V.ExpiresAtField]) ?? ''),
             resolvedBy,
             reason,
             ticket === undefined ? undefined : new Date(ticket),
-            V.Str(fields[V.LinkField]))
+            V.Str(fields[V.LinkField]),
+            submittedAt === undefined ? undefined : new Date(submittedAt),
+            resolvedAt === undefined ? undefined : new Date(resolvedAt))
     }
 
     /** The stable camelCase projection for output (the CLI and ActOutcome), omitting undefined values and never carrying preview. */
@@ -84,9 +121,17 @@ export class ApprovalView
             [V.ActionField]: this.ActionId,
             [V.ExpiresAtField]: this.ExpiresAt.toISOString(),
         }
+        if (this.SubmittedAt !== undefined)
+        {
+            json[V.SubmittedAtField] = this.SubmittedAt.toISOString()
+        }
         if (this.ResolvedBy !== undefined)
         {
             json[V.ResolvedByField] = this.ResolvedBy
+        }
+        if (this.ResolvedAt !== undefined)
+        {
+            json[V.ResolvedAtField] = this.ResolvedAt.toISOString()
         }
         if (this.Reason !== undefined)
         {

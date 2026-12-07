@@ -8,7 +8,7 @@ import { ConsoleClient } from '../../console/console-client.js'
 import { AutomationClient } from '../../automation-client.js'
 import { ActConfig, ConsoleKind, ConsoleProfile } from '../act-config.js'
 import { KmsSettings } from '../../credential/kms-settings.js'
-import { ApprovalWatcher } from '../approval-watcher.js'
+import { ApprovalWatcher, ApprovalState, ApprovalStates } from '../approval-watcher.js'
 import { ActRunner } from '../act-runner.js'
 import { ActOutcome, OutcomeKind } from '../act-outcome.js'
 import { ActUsageError } from '../act-usage-error.js'
@@ -24,7 +24,18 @@ interface Reply { status: number, body: unknown }
 class FakeConsole implements IHttpTransport
 {
     public readonly Sends: Array<{ Method: string, Path: string, Body: Uint8Array | undefined, Approval: string | undefined }> = []
+    public readonly ListQueries: string[] = []
     public Approval: unknown = undefined
+    /** The own-approvals list answer (`GET /api/automation/approvals`): its status and body. */
+    public ListStatus = 200
+    public ListBody: unknown = { approvals: [] }
+    /** When true, every console send fails as a network error (an unreachable console). */
+    public Unreachable = false
+    /** When set, the own-list answer waits for it: lets a test prove two consoles are listed concurrently. */
+    public ListHold: Promise<void> | undefined = undefined
+    /** Resolves once this console has received its own-list request. */
+    public readonly ListSeen: Promise<void>
+    private markListSeen: () => void = () => {}
     public CatalogueStatus = 200
     /** When set, the catalogue answer waits for it: lets a test prove two consoles are fetched concurrently. */
     public CatalogueHold: Promise<void> | undefined = undefined
@@ -36,6 +47,7 @@ class FakeConsole implements IHttpTransport
     public constructor(private readonly catalogue: readonly unknown[])
     {
         this.CatalogueSeen = new Promise<void>(resolve => { this.markSeen = resolve })
+        this.ListSeen = new Promise<void>(resolve => { this.markListSeen = resolve })
     }
 
     public async PostForm(): Promise<HttpResponse>
@@ -45,9 +57,24 @@ class FakeConsole implements IHttpTransport
 
     public async Send(method: string, url: string, body: Uint8Array | undefined, _bearer: string, headers?: ReadonlyMap<string, string>): Promise<HttpResponse>
     {
-        const path = new URL(url).pathname
+        if (this.Unreachable)
+        {
+            throw new TypeError('fetch failed')
+        }
+        const parsed = new URL(url)
+        const path = parsed.pathname
         const approval = headers?.get('Pragmatic-Approval')
         this.Sends.push({ Method: method, Path: path, Body: body, Approval: approval })
+        if (method === 'GET' && path === '/api/automation/approvals')
+        {
+            this.ListQueries.push(parsed.search)
+            this.markListSeen()
+            if (this.ListHold !== undefined)
+            {
+                await this.ListHold
+            }
+            return new HttpResponse(this.ListStatus, this.ListBody)
+        }
         if (method === 'GET' && path === ActionsPath)
         {
             this.markSeen()
@@ -335,6 +362,168 @@ test('Approval reads one approval view through the console', async () =>
 
     assert.equal(view.Id, 'ap_1')
     assert.equal(view.ActionId, 'platform.tenants.suspend')
+})
+
+/** Any number of named fake consoles behind one runner (config order = the order given). */
+class FleetFixture
+{
+    public readonly Fakes = new Map<string, FakeConsole>()
+
+    public constructor(names: readonly string[])
+    {
+        for (const name of names)
+        {
+            this.Fakes.set(name, new FakeConsole([SuspendEntry]))
+        }
+    }
+
+    public Fake(name: string): FakeConsole
+    {
+        return this.Fakes.get(name)!
+    }
+
+    public async Runner(): Promise<ActRunner>
+    {
+        const signer = await LocalEcSigner.Create()
+        const kms = new KmsSettings('p', 'l', 'r', 'k', '1', 'C:/x/key.json')
+        const profiles = [...this.Fakes.keys()].map(name => [name, new ConsoleProfile(name, ConsoleKind.Platform, BaseUrl, Resource, 'https://login.pragmatic-tech.ai/realms/pragmatic-001', 'coordinator', ConsoleUrl)] as const)
+        const config = new ActConfig(kms, new Map(profiles))
+        const clientFor = async (p: ConsoleProfile): Promise<AutomationClient> =>
+        {
+            const fake = this.Fake(p.Name)
+            return new AutomationClient(signer, 'coordinator', 'https://login.test', 'https://login.test/token', new ConsoleClient(BaseUrl, fake), () => new Date(), fake)
+        }
+        let ms = 0
+        const watcherFor = (read: (path: string) => Promise<unknown>): ApprovalWatcher =>
+            new ApprovalWatcher(read, async wait => { ms += wait }, () => new Date(ms))
+        return new ActRunner(config, clientFor, watcherFor)
+    }
+
+    /** One own-list entry as the console serialises it — including a preview the client must drop. */
+    public static OwnView(id: string, status: string, extra: Record<string, unknown> = {}): Record<string, unknown>
+    {
+        return { id, status, action: 'platform.tenants.suspend', method: 'POST', path: '/api/tenants/t1/suspend', preview: '{"code":"SECRET-PREVIEW"}', submittedAt: '2026-12-06T00:00:00.000Z', expiresAt: '2026-12-13T00:00:00.000Z', ...extra }
+    }
+
+    public TotalSends(): number
+    {
+        return [...this.Fakes.values()].reduce((sum, f) => sum + f.Sends.length, 0)
+    }
+}
+
+test('Approvals across three consoles: one 403 (older console) and one unreachable become error entries; the third is listed', async () =>
+{
+    const fleet = new FleetFixture(['old', 'down', 'new'])
+    fleet.Fake('old').ListStatus = 403
+    fleet.Fake('old').ListBody = { error: 'forbidden' }
+    fleet.Fake('down').Unreachable = true
+    fleet.Fake('new').ListBody = { approvals: [
+        FleetFixture.OwnView('ap_1', 'approved', { resolvedBy: 'owner@pragmatic-tech.ai', resolvedAt: '2026-12-06T02:00:00.000Z', ticketExpiresAt: '2026-12-07T00:00:00.000Z', link: 'https://admin.pragmatic-tech.ai/approvals/ap_1' }),
+        FleetFixture.OwnView('ap_2', 'pending'),
+    ] }
+    const runner = await fleet.Runner()
+
+    const listing = await runner.Approvals()
+
+    assert.deepEqual(listing.Approvals.map(a => a.Console + ':' + a.Approval.Id + ':' + a.Approval.State), ['new:ap_1:approved', 'new:ap_2:pending'])
+    const first = listing.Approvals[0].Approval
+    assert.equal(first.Link, 'https://admin.pragmatic-tech.ai/approvals/ap_1')
+    assert.equal(first.SubmittedAt?.toISOString(), '2026-12-06T00:00:00.000Z')
+    assert.equal(first.ResolvedAt?.toISOString(), '2026-12-06T02:00:00.000Z')
+    assert.equal(JSON.stringify(first.ToJson()).includes('SECRET-PREVIEW'), false)
+    assert.equal('preview' in first.ToJson(), false)
+    assert.deepEqual(listing.Errors.map(e => e.Console), ['old', 'down'])
+    assert.equal(listing.Errors[0].Error, 'ConsoleCallError: ConsoleClient: unexpected console status 403')
+    assert.equal(listing.Errors[1].Error, 'TypeError: fetch failed')
+    for (const error of listing.Errors)
+    {
+        assert.deepEqual(Object.keys(error).sort(), ['Console', 'Error'])
+        assert.equal(error.Error.includes('svc-token'), false)
+    }
+})
+
+test('Approvals with a status asks each console for that status only', async () =>
+{
+    const fleet = new FleetFixture(['alpha', 'beta'])
+    const runner = await fleet.Runner()
+
+    await runner.Approvals(ApprovalState.Pending)
+
+    assert.deepEqual(fleet.Fake('alpha').ListQueries, ['?status=pending'])
+    assert.deepEqual(fleet.Fake('beta').ListQueries, ['?status=pending'])
+})
+
+test('Approvals restricted to one console lists only that console, with no status query when none is given', async () =>
+{
+    const fleet = new FleetFixture(['alpha', 'beta'])
+    fleet.Fake('beta').ListBody = { approvals: [FleetFixture.OwnView('ap_9', 'refused', { reason: 'not now' })] }
+    const runner = await fleet.Runner()
+
+    const listing = await runner.Approvals(undefined, 'beta')
+
+    assert.deepEqual(listing.Approvals.map(a => a.Console + ':' + a.Approval.Id), ['beta:ap_9'])
+    assert.equal(listing.Approvals[0].Approval.Reason, 'not now')
+    assert.deepEqual(fleet.Fake('beta').ListQueries, [''])
+    assert.equal(fleet.Fake('alpha').Sends.length, 0)
+})
+
+test('Approvals on an unknown console throws an ActUsageError before any call', async () =>
+{
+    const fleet = new FleetFixture(['alpha'])
+    const runner = await fleet.Runner()
+
+    await assert.rejects(() => runner.Approvals(undefined, 'ghost'), ActUsageError)
+    assert.equal(fleet.TotalSends(), 0)
+})
+
+test('Approvals with a status outside the five throws an ActUsageError before any call', async () =>
+{
+    const fleet = new FleetFixture(['alpha'])
+    const runner = await fleet.Runner()
+
+    await assert.rejects(() => runner.Approvals('bogus' as ApprovalState), ActUsageError)
+    assert.equal(fleet.TotalSends(), 0)
+})
+
+test('Approvals reports a malformed list body as that console error, never a crash', async () =>
+{
+    const fleet = new FleetFixture(['alpha', 'beta'])
+    fleet.Fake('alpha').ListBody = { nope: true }
+    fleet.Fake('beta').ListBody = { approvals: [FleetFixture.OwnView('ap_3', 'used')] }
+    const runner = await fleet.Runner()
+
+    const listing = await runner.Approvals()
+
+    assert.deepEqual(listing.Approvals.map(a => a.Approval.Id), ['ap_3'])
+    assert.deepEqual(listing.Errors.map(e => e.Console), ['alpha'])
+})
+
+test('Approvals with no console lists the consoles concurrently, not one after another', async () =>
+{
+    const fleet = new FleetFixture(['alpha', 'beta'])
+    fleet.Fake('alpha').ListHold = fleet.Fake('beta').ListSeen
+    fleet.Fake('alpha').ListBody = { approvals: [FleetFixture.OwnView('ap_a', 'pending')] }
+    fleet.Fake('beta').ListBody = { approvals: [FleetFixture.OwnView('ap_b', 'pending')] }
+    const runner = await fleet.Runner()
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const sequential = new Promise<'sequential'>(resolve => { timer = setTimeout(() => resolve('sequential'), 2000) })
+    const result = await Promise.race([runner.Approvals(), sequential])
+    clearTimeout(timer)
+
+    assert.notEqual(result, 'sequential', 'alpha waits on beta: a one-after-another listing never completes')
+    assert.deepEqual((result as Awaited<ReturnType<ActRunner['Approvals']>>).Approvals.map(a => a.Console), ['alpha', 'beta'])
+})
+
+test('ApprovalStates.Parse accepts the five statuses and refuses anything else with an ActUsageError', () =>
+{
+    for (const state of ['pending', 'approved', 'refused', 'used', 'expired'])
+    {
+        assert.equal(ApprovalStates.Parse(state), state)
+    }
+    assert.throws(() => ApprovalStates.Parse('bogus'), ActUsageError)
+    assert.throws(() => ApprovalStates.Parse('PENDING'), ActUsageError)
+    assert.throws(() => ApprovalStates.Parse(''), ActUsageError)
 })
 
 class TwoConsoleFixture
