@@ -27,7 +27,7 @@ secret** — only a path to the GCP service-account key file that authorizes the
 {
   "kms": { "project": "pragmatic-ops", "location": "europe-west3", "keyRing": "mvp-ops", "cryptoKey": "coordinator-assertion", "cryptoKeyVersion": "1", "serviceAccountKeyFile": "C:/Users/me/.secrets/gcp-pragmatic-identity.json" },
   "consoles": {
-    "platform": { "kind": "platform", "baseUrl": "https://admin.pragmatic-tech.ai", "resource": "pragmatic-platform-admin", "issuer": "https://login.pragmatic-tech.ai/realms/pragmatic-001", "clientId": "coordinator", "consoleUrl": "https://admin.pragmatic-tech.ai" }
+    "platform": { "kind": "platform", "baseUrl": "https://admin.pragmatic-tech.ai", "resource": "pragmatic-platform-admin", "issuer": "https://pragmatic-001-mbtn-idp.hives.pragmatic-tech.ai/realms/pragmatic-001", "clientId": "coordinator", "consoleUrl": "https://admin.pragmatic-tech.ai" }
   }
 }
 ```
