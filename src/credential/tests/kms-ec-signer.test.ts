@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createECDH, createHash, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { exportJWK, importJWK, jwtVerify } from 'jose'
@@ -261,5 +264,24 @@ test('KmsEcSigner fetches the public key once and caches it across mints', async
     finally
     {
         await kms.Stop()
+    }
+})
+
+test('the key-file client bills KMS quota to the key project, not the service account home project', () =>
+{
+    const dir = mkdtempSync(join(tmpdir(), 'kms-quota-'))
+    try
+    {
+        const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+        const keyFile = join(dir, 'sa.json')
+        writeFileSync(keyFile, JSON.stringify({ client_email: 'claude-admin@pragmatic-identity.iam.gserviceaccount.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) }))
+        const settings = new KmsSettings('pragmatic-ops', 'europe-west3', 'mvp-ops', 'coordinator-assertion', '1', keyFile)
+        const client = KmsEcSigner.AuthClientFromKeyFile(settings)
+        assert.equal(client.quotaProjectId, 'pragmatic-ops')
+        assert.equal(client.email, 'claude-admin@pragmatic-identity.iam.gserviceaccount.com')
+    }
+    finally
+    {
+        rmSync(dir, { recursive: true, force: true })
     }
 })

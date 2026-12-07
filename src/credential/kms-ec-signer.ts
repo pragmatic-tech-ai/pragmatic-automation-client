@@ -23,8 +23,9 @@ interface KmsPublicKey
  * signing input and calls KMS `asymmetricSign` (EC_SIGN_P256_SHA256) with the digest, returning the DER signature KMS
  * produces; the key is only ever signed with, never exported. The public key (and its kid) is read once from
  * `getPublicKey` at `Create` and cached. The GCP call is authorized by a `JWT` client built from the explicit
- * `claude-admin` service-account key file (never ADC); the SA key, the access token and the signature are never
- * logged. A GCP-auth or KMS failure throws — no unsigned or partial assertion is ever produced.
+ * `claude-admin` service-account key file (never ADC), billing its KMS quota to the key's own project (KMS uses
+ * client-based quota: without it the call is charged to the service account's home project, which need not have KMS
+ * enabled); the SA key, the access token and the signature are never logged. A GCP-auth or KMS failure throws — no unsigned or partial assertion is ever produced.
  */
 export class KmsEcSigner implements IEcSigner
 {
@@ -109,11 +110,12 @@ export class KmsEcSigner implements IEcSigner
         return { Jwk: { ...exported, kid, alg: S.Alg, use: S.Use }, Kid: kid }
     }
 
-    private static AuthClientFromKeyFile(settings: KmsSettings): IGcpAuthClient
+    /** The `JWT` client of the explicit service-account key file, its quota project the key's project. */
+    public static AuthClientFromKeyFile(settings: KmsSettings): JWT
     {
         const S = KmsEcSigner
         const raw = JSON.parse(readFileSync(settings.ServiceAccountKeyFile, S.KeyFileEncoding)) as Record<string, string>
-        return new JWT({ email: raw[S.EmailField], key: raw[S.PrivateKeyField], scopes: [S.Scope] })
+        return new JWT({ email: raw[S.EmailField], key: raw[S.PrivateKeyField], scopes: [S.Scope], quotaProjectId: settings.Project })
     }
 
     private Url(suffix: string): string
