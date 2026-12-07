@@ -32,7 +32,7 @@ export class QueuedApproval
         Object.freeze(this)
     }
 
-    /** The queued approval read from a 202 body `{ approval: { id, status, action, expiresAt, link? } }`, or undefined when it carries no id. */
+    /** The queued approval read from a 202 body `{ approval: { id, status, action, expiresAt, link? } }`, or undefined when it carries no id or no parseable expiresAt (a malformed 202, which the client turns into a ConsoleCallError). */
     public static FromBody(body: unknown): QueuedApproval | undefined
     {
         const Q = QueuedApproval
@@ -51,6 +51,10 @@ export class QueuedApproval
         const status = typeof record[Q.StatusField] === 'string' ? record[Q.StatusField] as string : ''
         const action = typeof record[Q.ActionField] === 'string' ? record[Q.ActionField] as string : undefined
         const expiresAt = typeof record[Q.ExpiresAtField] === 'string' ? new Date(record[Q.ExpiresAtField] as string) : new Date(NaN)
+        if (Number.isNaN(expiresAt.getTime()))
+        {
+            return undefined
+        }
         const link = typeof record[Q.LinkField] === 'string' && (record[Q.LinkField] as string).length > 0 ? record[Q.LinkField] as string : undefined
         return new QueuedApproval(id, status, action, expiresAt, link)
     }

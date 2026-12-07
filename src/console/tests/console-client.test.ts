@@ -74,6 +74,12 @@ class FakeConsole
                     res.end(JSON.stringify({ approval: { id: 'ap_124', status: 'pending', action: 'platform.tenants.suspend', expiresAt: '2026-12-13T00:00:00.000Z', link: 'https://admin.pragmatic-tech.ai/approvals/ap_124' } }))
                     return
                 }
+                if (req.url === '/queued-no-expiry')
+                {
+                    res.statusCode = 202
+                    res.end(JSON.stringify({ approval: { id: 'ap_125', status: 'pending', action: 'platform.tenants.suspend', expiresAt: 'garbage' } }))
+                    return
+                }
                 if (req.url === '/queued-bad')
                 {
                     res.statusCode = 202
@@ -214,6 +220,20 @@ test('a 202 whose body carries no approval id is a ConsoleCallError, never a que
     {
         const client = new ConsoleClient(console.BaseUrl())
         await assert.rejects(() => client.Invoke('POST', '/queued-bad', undefined, Bearer), ConsoleCallError)
+    }
+    finally
+    {
+        await console.Stop()
+    }
+})
+
+test('a 202 whose approval carries no parseable expiresAt is a ConsoleCallError, never a queued outcome that cannot be printed', async () =>
+{
+    const console = await FakeConsole.Start()
+    try
+    {
+        const client = new ConsoleClient(console.BaseUrl())
+        await assert.rejects(() => client.Invoke('POST', '/queued-no-expiry', undefined, Bearer), ConsoleCallError)
     }
     finally
     {
