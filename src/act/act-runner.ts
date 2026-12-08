@@ -81,9 +81,9 @@ export class ActRunner
 {
     public static readonly DefaultPollMs = 5000
     public static readonly DefaultTimeoutMs = 900000
-    private static readonly ActionsPath = '/api/automation/actions'
-    private static readonly ApprovalsPrefix = '/api/automation/approvals/'
-    private static readonly ApprovalsListPath = '/api/automation/approvals'
+    private static readonly ActionsSuffix = '/actions'
+    private static readonly ApprovalsSuffix = '/approvals'
+    private static readonly PathSeparator = '/'
     private static readonly StatusQuery = '?status='
     private static readonly NoQuery = ''
     private static readonly NoArea = ''
@@ -130,7 +130,7 @@ export class ActRunner
         return new ActRunner(config, clientFor, watcherFor)
     }
 
-    /** The console's catalogue, fetched from its own GET /api/automation/actions and cached for the runner's lifetime. */
+    /** The console's catalogue, fetched from its own `GET <automation prefix>/actions` and cached for the runner's lifetime. */
     public async Catalogue(console: string): Promise<ActionCatalogue>
     {
         const cached = this.catalogues.get(console)
@@ -140,7 +140,7 @@ export class ActRunner
         }
         const profile = this.Profile(console)
         const client = await this.ClientFor(console)
-        const catalogue = ActionCatalogue.FromBody(await client.Get(profile.Resource, ActRunner.ActionsPath), profile.Kind)
+        const catalogue = ActionCatalogue.FromBody(await client.Get(profile.Resource, profile.AutomationPrefix + ActRunner.ActionsSuffix), profile.Kind)
         this.catalogues.set(console, catalogue)
         return catalogue
     }
@@ -159,7 +159,7 @@ export class ActRunner
     }
 
     /**
-     * The caller's own approvals (the console's `GET /api/automation/approvals`, which answers a service principal with
+     * The caller's own approvals (the console's `GET <automation prefix>/approvals`, which answers a service principal with
      * only what it submitted), on one console or every console concurrently, optionally filtered by `status`. An invalid
      * status or an unknown console is an `ActUsageError` before any call; a console that is unreachable, refuses (an older
      * console answers 403 here) or answers malformed is an `Errors` entry and never hides the others. The preview is
@@ -172,7 +172,8 @@ export class ActRunner
         const result = await this.FanOut(console, async name =>
         {
             const client = await this.ClientFor(name)
-            const views = R.ListOf(await client.Get(this.Profile(name).Resource, R.ApprovalsListPath + query))
+            const profile = this.Profile(name)
+            const views = R.ListOf(await client.Get(profile.Resource, profile.AutomationPrefix + R.ApprovalsSuffix + query))
             return views.map(approval => ({ Console: name, Approval: approval }))
         })
         return { Approvals: result.Items, Errors: result.Errors }
@@ -260,7 +261,7 @@ export class ActRunner
     {
         const profile = this.Profile(console)
         const client = await this.ClientFor(console)
-        return ApprovalView.FromBody(await client.Get(profile.Resource, ActRunner.ApprovalsPrefix + encodeURIComponent(approvalId)))
+        return ApprovalView.FromBody(await client.Get(profile.Resource, ActRunner.ApprovalsPrefixOf(profile) + encodeURIComponent(approvalId)))
     }
 
     private async AwaitAndRedeem(profile: ConsoleProfile, actionId: string, request: ActionRequest, queued: InvokeResult, client: AutomationClient, options: InvokeOptions): Promise<ActOutcome>
@@ -270,7 +271,7 @@ export class ActRunner
         const watcher = this.watcherFor(read)
         const poll = options.PollMs ?? R.DefaultPollMs
         const timeout = options.TimeoutMs ?? R.DefaultTimeoutMs
-        const view = await watcher.Await(queued.Approval!.Id, timeout, poll)
+        const view = await watcher.Await(queued.Approval!.Id, timeout, poll, R.ApprovalsPrefixOf(profile))
         switch (view.State)
         {
             case ApprovalState.Approved:
@@ -287,6 +288,12 @@ export class ActRunner
             default:
                 return this.Map(queued, profile, actionId)
         }
+    }
+
+    /** `<automation prefix>/approvals/`: where one approval of this console is read. */
+    private static ApprovalsPrefixOf(profile: ConsoleProfile): string
+    {
+        return profile.AutomationPrefix + ActRunner.ApprovalsSuffix + ActRunner.PathSeparator
     }
 
     private Map(result: InvokeResult, profile: ConsoleProfile, actionId: string): ActOutcome

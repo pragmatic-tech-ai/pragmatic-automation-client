@@ -27,6 +27,11 @@ export class ActConfigError extends Error
  */
 export class ConsoleProfile
 {
+    /** Where platform-admin and ledger mount their automation surface (actions, approvals). */
+    private static readonly ApiAutomationPrefix = '/api/automation'
+    /** Where tenant-admin mounts it: under its own `/tenant-api` (its `/api/*` is the SPA fallback, not JSON). */
+    private static readonly TenantAutomationPrefix = '/tenant-api/automation'
+
     public constructor(
         public readonly Name: string,
         public readonly Kind: ConsoleKind,
@@ -37,6 +42,12 @@ export class ConsoleProfile
         public readonly ConsoleUrl: string)
     {
         Object.freeze(this)
+    }
+
+    /** The path the console mounts its automation surface under (`<prefix>/actions`, `<prefix>/approvals[/<id>]`). */
+    public get AutomationPrefix(): string
+    {
+        return this.Kind === ConsoleKind.Tenant ? ConsoleProfile.TenantAutomationPrefix : ConsoleProfile.ApiAutomationPrefix
     }
 }
 

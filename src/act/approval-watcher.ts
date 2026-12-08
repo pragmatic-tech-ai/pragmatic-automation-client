@@ -183,7 +183,8 @@ export class ApprovalView
  */
 export class ApprovalWatcher
 {
-    private static readonly PathPrefix = '/api/automation/approvals/'
+    /** The platform/ledger approvals path; a tenant console passes its own (`/tenant-api/automation/approvals/`). */
+    public static readonly DefaultPathPrefix = '/api/automation/approvals/'
 
     public constructor(
         private readonly read: (path: string) => Promise<unknown>,
@@ -192,11 +193,10 @@ export class ApprovalWatcher
     {
     }
 
-    /** Poll `approvalId` every `pollMs` up to `timeoutMs`; return the resolved view, or the last pending one on timeout. */
-    public async Await(approvalId: string, timeoutMs: number, pollMs: number): Promise<ApprovalView>
+    /** Poll `approvalId` (read under `pathPrefix`) every `pollMs` up to `timeoutMs`; return the resolved view, or the last pending one on timeout. */
+    public async Await(approvalId: string, timeoutMs: number, pollMs: number, pathPrefix: string = ApprovalWatcher.DefaultPathPrefix): Promise<ApprovalView>
     {
-        const W = ApprovalWatcher
-        const path = W.PathPrefix + encodeURIComponent(approvalId)
+        const path = pathPrefix + encodeURIComponent(approvalId)
         const start = this.now().getTime()
         while (true)
         {
