@@ -168,3 +168,13 @@ MCP smoke, with the platform console on **shared 0.39+** (an older console still
   - the audit names `agent:coordinator`.
 
   The first attempt found the KMS quota bug fixed in 0.4.1.
+- **2026-12-08:** the first tenant console (staff tenant pragmatic-001, tenant-admin 0.1.26). It found the client bug
+  fixed in 0.4.2: tenant-admin mounts its automation surface under `/tenant-api/automation`, not `/api/automation`.
+  On the 0.4.2 build:
+  - the catalogue was read;
+  - `tenant.environment.create` (supervised) queued with a link;
+  - the owner approved it;
+  - the redeem returned 201 and created environment `pragmatic-dev`.
+
+  The realm side needed `pragmatic-tenant-admin` declared as an application of the realm, and the coordinator
+  mapped to `pragmatic-tenant-admin:environment-admin`.
