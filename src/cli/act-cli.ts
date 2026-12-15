@@ -38,6 +38,8 @@ export class ActCli
     private static readonly TenantsKeyword = 'tenants'
     private static readonly HivesKeyword = 'hives'
     private static readonly GroupKeyword = 'group'
+    /** `<console> tenants|hives` is exactly two positionals; with a verb after it, `tenants` is an action area (tenants resume). */
+    private static readonly ListResourceArity = 2
     private static readonly QueueKeyword = 'queue'
     private static readonly RedeemKeyword = 'redeem'
     private static readonly StatusKeyword = 'status'
@@ -201,11 +203,11 @@ export class ActCli
         {
             return this.ApprovalView(runner, console, positionals[2])
         }
-        if (second === C.TenantsKeyword)
+        if (second === C.TenantsKeyword && positionals.length === C.ListResourceArity)
         {
             return this.ListResource(runner, console, C.TenantsPath, C.TenantsField)
         }
-        if (second === C.HivesKeyword)
+        if (second === C.HivesKeyword && positionals.length === C.ListResourceArity)
         {
             return this.ListResource(runner, console, C.HivesPath, C.HivesField)
         }
