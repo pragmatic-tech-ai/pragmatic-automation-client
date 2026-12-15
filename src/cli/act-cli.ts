@@ -5,6 +5,8 @@ import { ConsoleAuthError } from '../console/console-client.js'
 import type { ActRunner, ApprovalListing, InvokeOptions } from '../act/act-runner.js'
 import { ApprovalStates, type ApprovalState } from '../act/approval-watcher.js'
 import { ActOutcome, OutcomeKind } from '../act/act-outcome.js'
+import { GroupOutcomeKind } from '../act/group-outcome.js'
+import type { GroupItemInput } from '../act/group-request.js'
 import { ExitCode } from './exit-code.js'
 
 /** The side effects the CLI needs, injected so the core stays pure and the tests capture output in memory. */
@@ -33,6 +35,20 @@ export class ActCli
     private static readonly ActionsKeyword = 'actions'
     private static readonly ApprovalKeyword = 'approval'
     private static readonly ApprovalsKeyword = 'approvals'
+    private static readonly TenantsKeyword = 'tenants'
+    private static readonly HivesKeyword = 'hives'
+    private static readonly GroupKeyword = 'group'
+    private static readonly QueueKeyword = 'queue'
+    private static readonly RedeemKeyword = 'redeem'
+    private static readonly StatusKeyword = 'status'
+    private static readonly TenantsPath = '/api/tenants'
+    private static readonly HivesPath = '/api/hives'
+    private static readonly TenantsField = 'tenants'
+    private static readonly HivesField = 'hives'
+    private static readonly SpecItemsField = 'items'
+    private static readonly SpecActionField = 'action'
+    private static readonly SpecParamsField = 'params'
+    private static readonly SpecBodyField = 'body'
     private static readonly AllActions = ''
     private static readonly NoApprovalId = ''
     private static readonly StatusOption = 'status'
@@ -72,6 +88,10 @@ export class ActCli
     private static readonly NeedArea = 'ActCli: a console, area and verb are required (see --help)'
     private static readonly NeedApprovalId = 'ActCli: an approval id is required'
     private static readonly NeedConsole = 'ActCli: a console is required (see --help)'
+    private static readonly NeedGroupId = 'ActCli: a group id is required'
+    private static readonly NeedGroupFile = 'ActCli: group queue needs --body-file <path>|- (a JSON { items: [{ action, params?, body? }] })'
+    private static readonly BadGroupSpec = 'ActCli: the group spec must be a JSON object with a non-empty items array of { action, params?, body? }'
+    private static readonly GroupUsage = 'ActCli: group takes one of: queue, redeem <id>, status <id>'
     private static readonly Usage =
         'pragmatic-act — act on a Pragmatic console as the coordinator identity.\n\n' +
         'Usage:\n' +
@@ -79,7 +99,15 @@ export class ActCli
         '  pragmatic-act <console> actions [<query>] [--config <path>]\n' +
         '  pragmatic-act <console> approval <id> [--config <path>]\n' +
         '  pragmatic-act [<console>] approvals [--status <s>] [--config <path>]\n' +
+        '  pragmatic-act <console> tenants [--config <path>]\n' +
+        '  pragmatic-act <console> hives [--config <path>]\n' +
+        '  pragmatic-act <console> group queue --body-file <path>|- [--config <path>]\n' +
+        '  pragmatic-act <console> group redeem <id> [--config <path>]\n' +
+        '  pragmatic-act <console> group status <id> [--config <path>]\n' +
         '  pragmatic-act --help\n\n' +
+        'tenants and hives are autonomous reads (no approval). group queue freezes an ordered set of actions under one\n' +
+        'approval (spec: a JSON { items: [{ action, params?, body? }] } from --body-file or stdin); the owner approves the\n' +
+        'whole group in the console, then group redeem runs every action once, in order, reporting each. group status reads it.\n' +
         'Bodies come only from --body-file <path> or --body-file - (stdin); there is no --body flag.\n' +
         'A queued result carries approve: the console link the owner opens to approve it, as themselves.\n' +
         'approvals lists your own approvals on one console, or on every console when none is named;\n' +
@@ -173,6 +201,18 @@ export class ActCli
         {
             return this.ApprovalView(runner, console, positionals[2])
         }
+        if (second === C.TenantsKeyword)
+        {
+            return this.ListResource(runner, console, C.TenantsPath, C.TenantsField)
+        }
+        if (second === C.HivesKeyword)
+        {
+            return this.ListResource(runner, console, C.HivesPath, C.HivesField)
+        }
+        if (second === C.GroupKeyword)
+        {
+            return this.Group(runner, console, positionals, values)
+        }
         return this.InvokeAction(runner, console, positionals, values)
     }
 
@@ -229,6 +269,61 @@ export class ActCli
             return ExitCode.Executed
         }
         return listing.Errors.some(e => e.Auth) ? ExitCode.Auth : ExitCode.Error
+    }
+
+    /** `tenants` / `hives`: an autonomous read of the console's resource list, printed as `{ console, <field>: <body> }`. */
+    private async ListResource(runner: ActRunner, console: string, path: string, field: string): Promise<ExitCode>
+    {
+        const C = ActCli
+        const body = await runner.Read(console, path)
+        this.Print({ [C.ConsoleField]: console, [field]: body })
+        return ExitCode.Executed
+    }
+
+    private async Group(runner: ActRunner, console: string, positionals: string[], values: Record<string, unknown>): Promise<ExitCode>
+    {
+        const C = ActCli
+        const sub = positionals[2]
+        if (sub === C.QueueKeyword)
+        {
+            return this.GroupQueue(runner, console, values)
+        }
+        if (sub === C.RedeemKeyword)
+        {
+            return this.GroupRedeem(runner, console, positionals[3], false)
+        }
+        if (sub === C.StatusKeyword)
+        {
+            return this.GroupRedeem(runner, console, positionals[3], true)
+        }
+        throw new ActUsageError(C.GroupUsage)
+    }
+
+    private async GroupQueue(runner: ActRunner, console: string, values: Record<string, unknown>): Promise<ExitCode>
+    {
+        const C = ActCli
+        const bytes = await this.Body(values[C.BodyFileOption] as string | undefined)
+        if (bytes === undefined)
+        {
+            throw new ActUsageError(C.NeedGroupFile)
+        }
+        const items = C.ParseGroupSpec(bytes)
+        const outcome = await runner.QueueGroup(console, items)
+        this.Print(outcome.ToJson())
+        return C.GroupExit(outcome.Kind)
+    }
+
+    /** `redeem <id>` executes an approved group; `status <id>` reads it. Shared because both take just the group id. */
+    private async GroupRedeem(runner: ActRunner, console: string, groupId: string | undefined, statusOnly: boolean): Promise<ExitCode>
+    {
+        const C = ActCli
+        if (groupId === undefined)
+        {
+            throw new ActUsageError(C.NeedGroupId)
+        }
+        const outcome = statusOnly ? await runner.GroupStatus(console, groupId) : await runner.RedeemGroup(console, groupId)
+        this.Print(outcome.ToJson())
+        return C.GroupExit(outcome.Kind)
     }
 
     private async InvokeAction(runner: ActRunner, console: string, positionals: string[], values: Record<string, unknown>): Promise<ExitCode>
@@ -356,6 +451,89 @@ export class ActCli
             throw new ActUsageError(C.BadTimeout + raw)
         }
         return seconds * C.MsPerSecond
+    }
+
+    /** Parse a group spec `{ items: [{ action, params?, body? }] }` into ordered inputs. Errors never echo a body (it
+     *  may carry a Sensitive value). */
+    private static ParseGroupSpec(bytes: Uint8Array): readonly GroupItemInput[]
+    {
+        const C = ActCli
+        let parsed: unknown
+        try
+        {
+            parsed = JSON.parse(Buffer.from(bytes).toString('utf8'))
+        }
+        catch
+        {
+            throw new ActUsageError(C.BadGroupSpec)
+        }
+        const items = C.SpecField(parsed, C.SpecItemsField)
+        if (!Array.isArray(items) || items.length === 0)
+        {
+            throw new ActUsageError(C.BadGroupSpec)
+        }
+        return items.map(entry => C.ParseSpecItem(entry))
+    }
+
+    private static ParseSpecItem(entry: unknown): GroupItemInput
+    {
+        const C = ActCli
+        if (entry === null || typeof entry !== 'object' || Array.isArray(entry))
+        {
+            throw new ActUsageError(C.BadGroupSpec)
+        }
+        const record = entry as Record<string, unknown>
+        const action = record[C.SpecActionField]
+        if (typeof action !== 'string' || action.length === 0)
+        {
+            throw new ActUsageError(C.BadGroupSpec)
+        }
+        return { Action: action, Params: C.SpecParams(record[C.SpecParamsField]), Body: record[C.SpecBodyField] }
+    }
+
+    private static SpecParams(value: unknown): ReadonlyMap<string, string>
+    {
+        const C = ActCli
+        const map = new Map<string, string>()
+        if (value === undefined)
+        {
+            return map
+        }
+        if (value === null || typeof value !== 'object' || Array.isArray(value))
+        {
+            throw new ActUsageError(C.BadGroupSpec)
+        }
+        for (const [key, raw] of Object.entries(value as Record<string, unknown>))
+        {
+            if (typeof raw !== 'string')
+            {
+                throw new ActUsageError(C.BadGroupSpec)
+            }
+            map.set(key, raw)
+        }
+        return map
+    }
+
+    private static SpecField(value: unknown, key: string): unknown
+    {
+        return value !== null && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined
+    }
+
+    private static GroupExit(kind: GroupOutcomeKind): ExitCode
+    {
+        switch (kind)
+        {
+            case GroupOutcomeKind.Executed:
+            case GroupOutcomeKind.Status:
+                return ExitCode.Executed
+            case GroupOutcomeKind.Queued:
+                return ExitCode.Queued
+            case GroupOutcomeKind.Refused:
+            case GroupOutcomeKind.RefusedByServer:
+                return ExitCode.Refused
+            case GroupOutcomeKind.Conflict:
+                return ExitCode.Conflict
+        }
     }
 
     private static ExitFor(kind: OutcomeKind): ExitCode

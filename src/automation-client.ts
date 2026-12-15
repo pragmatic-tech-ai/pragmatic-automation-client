@@ -2,6 +2,7 @@ import { RealmTokenClient } from './credential/realm-token-client.js'
 import type { IEcSigner } from './crypto/ec-signer.js'
 import type { ConsoleClient } from './console/console-client.js'
 import type { InvokeResult } from './console/invoke-result.js'
+import type { HttpResponse } from './http/http-response.js'
 import type { IHttpTransport } from './http/http-transport.js'
 
 /**
@@ -41,5 +42,13 @@ export class AutomationClient
     {
         const token = await this.tokens.Acquire(resource)
         return this.console.Get(path, token)
+    }
+
+    /** Call `method path` on the console that owns `resource`, bearing a service token, returning the raw status and
+     *  parsed body (used by the group-approval surface, whose non-2xx statuses are structural). */
+    public async Call(resource: string, method: string, path: string, body?: Uint8Array): Promise<HttpResponse>
+    {
+        const token = await this.tokens.Acquire(resource)
+        return this.console.Call(method, path, body, token)
     }
 }
