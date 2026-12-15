@@ -1,4 +1,5 @@
 import { InvokeResult } from './invoke-result.js'
+import { HttpResponse } from '../http/http-response.js'
 import { FetchHttpTransport, type IHttpTransport } from '../http/http-transport.js'
 
 /** The bearer was rejected (401): a credential failure, never a ceiling refusal. */
@@ -85,6 +86,21 @@ export class ConsoleClient
             throw new ConsoleAuthError(response.Status)
         }
         throw new ConsoleCallError(response.Status, response.Body)
+    }
+
+    /** Send `method path` with pre-serialised `body` under `bearer` and return the raw status and parsed body, mapping
+     *  only a 401 to `ConsoleAuthError`. The group-approval surface answers several non-2xx statuses structurally (202
+     *  queued, 200 report, 409 conflict, 422 refused), so its caller reads the status itself rather than having a single
+     *  verdict forced on it as `Invoke` does. */
+    public async Call(method: string, path: string, body: Uint8Array | undefined, bearer: string): Promise<HttpResponse>
+    {
+        const C = ConsoleClient
+        const response = await this.transport.Send(method, this.baseUrl + path, body, bearer)
+        if (response.Status === C.UnauthorizedStatus)
+        {
+            throw new ConsoleAuthError(response.Status)
+        }
+        return response
     }
 
     /** GET `path` under `bearer`, returning the parsed 2xx body; a 401 throws `ConsoleAuthError`, any other status `ConsoleCallError`. */

@@ -65,7 +65,7 @@ class McpTestHarness
     }
 }
 
-test('tools/list returns exactly the four tools with their input schemas', async () =>
+test('tools/list returns exactly the nine tools with their input schemas', async () =>
 {
     const stack = await ActStack.Start()
     try
@@ -73,7 +73,7 @@ test('tools/list returns exactly the four tools with their input schemas', async
         const client = await McpTestHarness.Connect(stack.Runner())
         const listed = await client.listTools()
         const names = listed.tools.map(t => t.name).sort()
-        assert.deepEqual(names, ['get_approval', 'invoke', 'list_actions', 'list_approvals'])
+        assert.deepEqual(names, ['get_approval', 'get_group', 'invoke', 'list_actions', 'list_approvals', 'list_hives', 'list_tenants', 'queue_group', 'redeem_group'])
 
         const byName = new Map(listed.tools.map(t => [t.name, t.inputSchema as { properties?: Record<string, unknown>, required?: string[] }]))
 
@@ -93,6 +93,24 @@ test('tools/list returns exactly the four tools with their input schemas', async
         assert.deepEqual(Object.keys(approvals.properties ?? {}).sort(), ['console', 'status'])
         assert.deepEqual((approvals.required ?? []).sort(), [])
         assert.deepEqual([...(approvals.properties?.status?.enum ?? [])].sort(), ['approved', 'expired', 'pending', 'refused', 'used'])
+
+        for (const name of ['list_tenants', 'list_hives'])
+        {
+            const read = byName.get(name)!
+            assert.deepEqual(Object.keys(read.properties ?? {}).sort(), ['console'])
+            assert.deepEqual((read.required ?? []).sort(), ['console'])
+        }
+
+        const queue = byName.get('queue_group')!
+        assert.deepEqual(Object.keys(queue.properties ?? {}).sort(), ['console', 'items'])
+        assert.deepEqual((queue.required ?? []).sort(), ['console', 'items'])
+
+        for (const name of ['redeem_group', 'get_group'])
+        {
+            const group = byName.get(name)!
+            assert.deepEqual(Object.keys(group.properties ?? {}).sort(), ['console', 'group_id'])
+            assert.deepEqual((group.required ?? []).sort(), ['console', 'group_id'])
+        }
 
         await client.close()
     }

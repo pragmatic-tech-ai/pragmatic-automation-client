@@ -4,6 +4,8 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import type { ActRunner } from '../act/act-runner.js'
 import { OutcomeKind } from '../act/act-outcome.js'
+import { GroupOutcomeKind } from '../act/group-outcome.js'
+import type { GroupItemInput } from '../act/group-request.js'
 import { ApprovalState } from '../act/approval-watcher.js'
 import { ToolResult } from './tool-result.js'
 
@@ -30,6 +32,15 @@ export class ActMcpServer
     private static readonly InvokeTool = 'invoke'
     private static readonly GetApprovalTool = 'get_approval'
     private static readonly ListApprovalsTool = 'list_approvals'
+    private static readonly ListTenantsTool = 'list_tenants'
+    private static readonly ListHivesTool = 'list_hives'
+    private static readonly QueueGroupTool = 'queue_group'
+    private static readonly RedeemGroupTool = 'redeem_group'
+    private static readonly GetGroupTool = 'get_group'
+    private static readonly TenantsPath = '/api/tenants'
+    private static readonly HivesPath = '/api/hives'
+    private static readonly TenantsField = 'tenants'
+    private static readonly HivesField = 'hives'
 
     /** The server `instructions` every MCP client receives at initialize — the exact Lane F3 text. */
     private static readonly Instructions =
@@ -59,6 +70,25 @@ export class ActMcpServer
         + 'link the owner opens to approve it. Call it once at the start of a session to tell the owner what was resolved '
         + 'or is still pending. A console that could not be listed (e.g. an older console, or one that is unreachable) is '
         + 'reported under errors rather than hiding the rest. The approval preview is never returned.'
+    private static readonly ListTenantsDescription =
+        'List the tenants on a console (an autonomous read — no approval): each tenant\'s id, client id, display name and '
+        + 'owner. Hive placement is read with list_hives (each hive names the tenant it hosts).'
+    private static readonly ListHivesDescription =
+        'List the hives on a console (an autonomous read — no approval): each hive\'s id, the tenant it hosts and its '
+        + 'cluster placement.'
+    private static readonly QueueGroupDescription =
+        'Queue an ordered group of catalogued actions for ONE human approval (e.g. delete many stale tenants in one '
+        + 'approval). Each item is { console-relative action id, params, body }. The server freezes the whole ordered set '
+        + 'under one digest; the result is queued (never a success) — show the owner the approval link so they approve the '
+        + 'WHOLE group in the console, then call redeem_group. A group is refused if any item is outside its own ceiling '
+        + '(a None-ceiling action can never be grouped); a group never elevates anything.'
+    private static readonly RedeemGroupDescription =
+        'Redeem an approved group once: the server runs every action in it exactly once, in order, and returns a per-item '
+        + 'report (which executed, which failed, why). A second redeem, or a group that is not yet approved, is expired, or '
+        + 'was already used, comes back as a conflict. Partial failures do not roll back the items that ran.'
+    private static readonly GetGroupDescription =
+        'Read one group\'s current status (pending, approved, refused, used or expired) and item count, to decide whether '
+        + 'to redeem it.'
 
     private static readonly ConsolesField = 'consoles'
     private static readonly NameField = 'name'
@@ -81,6 +111,7 @@ export class ActMcpServer
     private static readonly ApproveSuffix = '. '
     private static readonly NextPrefix = 'When approved, call invoke again with the same console, action, params and body, plus approval_id \''
     private static readonly NextSuffix = '\'. Check with get_approval.'
+    private static readonly GroupApproveSuffix = ' The owner approves the whole group as one. When approved, call redeem_group with the same console and the returned group id (group.id); check with get_group. A queued group never ran.'
 
     private static readonly ListActionsInput = { query: z.string().optional(), console: z.string().optional() }
     private static readonly InvokeInput = {
@@ -92,6 +123,16 @@ export class ActMcpServer
     }
     private static readonly GetApprovalInput = { console: z.string(), approval_id: z.string() }
     private static readonly ListApprovalsInput = { console: z.string().optional(), status: z.nativeEnum(ApprovalState).optional() }
+    private static readonly ConsoleOnlyInput = { console: z.string() }
+    private static readonly QueueGroupInput = {
+        console: z.string(),
+        items: z.array(z.object({
+            action: z.string(),
+            params: z.record(z.string()).optional(),
+            body: z.union([z.record(z.unknown()), z.array(z.unknown())]).optional(),
+        })).min(1),
+    }
+    private static readonly GetGroupInput = { console: z.string(), group_id: z.string() }
 
     private server: McpServer | undefined
 
@@ -122,6 +163,26 @@ export class ActMcpServer
                 C.ListApprovalsTool,
                 { description: C.ListApprovalsDescription, inputSchema: C.ListApprovalsInput },
                 async args => this.ListApprovals(args.console, args.status))
+            server.registerTool(
+                C.ListTenantsTool,
+                { description: C.ListTenantsDescription, inputSchema: C.ConsoleOnlyInput },
+                async args => this.Read(args.console, C.TenantsPath, C.TenantsField))
+            server.registerTool(
+                C.ListHivesTool,
+                { description: C.ListHivesDescription, inputSchema: C.ConsoleOnlyInput },
+                async args => this.Read(args.console, C.HivesPath, C.HivesField))
+            server.registerTool(
+                C.QueueGroupTool,
+                { description: C.QueueGroupDescription, inputSchema: C.QueueGroupInput },
+                async args => this.QueueGroup(args.console, args.items))
+            server.registerTool(
+                C.RedeemGroupTool,
+                { description: C.RedeemGroupDescription, inputSchema: C.GetGroupInput },
+                async args => this.RedeemGroup(args.console, args.group_id))
+            server.registerTool(
+                C.GetGroupTool,
+                { description: C.GetGroupDescription, inputSchema: C.GetGroupInput },
+                async args => this.GetGroup(args.console, args.group_id))
             this.server = server
         }
         return this.server
@@ -212,5 +273,68 @@ export class ActMcpServer
     {
         const C = ActMcpServer
         return C.ApprovePrefix + approveAt + C.ApproveSuffix + C.NextPrefix + approvalId + C.NextSuffix
+    }
+
+    private async Read(console: string, path: string, field: string): Promise<CallToolResult>
+    {
+        try
+        {
+            return ToolResult.Of({ [ActMcpServer.ConsoleField]: console, [field]: await this.runner.Read(console, path) })
+        }
+        catch (err)
+        {
+            return ToolResult.Error(err)
+        }
+    }
+
+    private async QueueGroup(console: string, items: readonly { action: string; params?: Record<string, string>; body?: unknown }[]): Promise<CallToolResult>
+    {
+        const C = ActMcpServer
+        try
+        {
+            const inputs: GroupItemInput[] = items.map(item => ({ Action: item.action, Params: new Map(Object.entries(item.params ?? {})), Body: item.body }))
+            const outcome = await this.runner.QueueGroup(console, inputs)
+            const json = outcome.ToJson()
+            const approveAt = outcome.ApproveAt()
+            if (outcome.Kind === GroupOutcomeKind.Queued && approveAt !== undefined)
+            {
+                json[C.NextField] = C.GroupNextMessage(approveAt)
+            }
+            return ToolResult.Of(json)
+        }
+        catch (err)
+        {
+            return ToolResult.Error(err)
+        }
+    }
+
+    private async RedeemGroup(console: string, groupId: string): Promise<CallToolResult>
+    {
+        try
+        {
+            return ToolResult.Of((await this.runner.RedeemGroup(console, groupId)).ToJson())
+        }
+        catch (err)
+        {
+            return ToolResult.Error(err)
+        }
+    }
+
+    private async GetGroup(console: string, groupId: string): Promise<CallToolResult>
+    {
+        try
+        {
+            return ToolResult.Of((await this.runner.GroupStatus(console, groupId)).ToJson())
+        }
+        catch (err)
+        {
+            return ToolResult.Error(err)
+        }
+    }
+
+    private static GroupNextMessage(approveAt: string): string
+    {
+        const C = ActMcpServer
+        return C.ApprovePrefix + approveAt + C.GroupApproveSuffix
     }
 }

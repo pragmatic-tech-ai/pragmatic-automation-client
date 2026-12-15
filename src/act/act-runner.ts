@@ -1,6 +1,9 @@
 import type { ActConfig, ConsoleProfile } from './act-config.js'
 import { AutomationClient } from '../automation-client.js'
-import { ConsoleAuthError, ConsoleClient } from '../console/console-client.js'
+import { ConsoleAuthError, ConsoleCallError, ConsoleClient } from '../console/console-client.js'
+import { GroupOutcome } from './group-outcome.js'
+import { GroupRequest, type GroupItemInput } from './group-request.js'
+import type { HttpResponse } from '../http/http-response.js'
 import { KmsEcSigner } from '../credential/kms-ec-signer.js'
 import type { IEcSigner } from '../crypto/ec-signer.js'
 import { OidcDiscovery } from './oidc-discovery.js'
@@ -100,6 +103,20 @@ export class ActRunner
     private static readonly MaxSuggestions = 5
     private static readonly ErrorSeparator = ': '
     private static readonly UnknownError = 'Error: the console request failed'
+    private static readonly GroupsSuffix = '/groups'
+    private static readonly RedeemSuffix = '/redeem'
+    private static readonly PostMethod = 'POST'
+    private static readonly ReportField = 'report'
+    private static readonly ReasonField = 'reason'
+    private static readonly IndexField = 'index'
+    private static readonly GroupActionField = 'action'
+    private static readonly CeilingField = 'ceiling'
+    private static readonly AcceptedStatus = 202
+    private static readonly OkStatus = 200
+    private static readonly ForbiddenStatus = 403
+    private static readonly ConflictStatus = 409
+    private static readonly UnprocessableStatus = 422
+    private static readonly MalformedGroup = 'ActRunner: malformed group response'
 
     private readonly clients = new Map<string, AutomationClient>()
     private readonly catalogues = new Map<string, ActionCatalogue>()
@@ -229,6 +246,130 @@ export class ActRunner
     public InvokeValue(console: string, actionId: string, params: ReadonlyMap<string, string>, body: unknown, options: InvokeOptions): Promise<ActOutcome>
     {
         return this.Act(console, actionId, options, action => ActionRequest.FromValue(action, params, body))
+    }
+
+    /** A plain authenticated read of `path` on `console`, bearing a service token: the structured 2xx body. Used by the
+     *  autonomous read commands (tenant and hive enumeration) — a read is never queued or approved. */
+    public async Read(console: string, path: string): Promise<unknown>
+    {
+        const profile = this.Profile(console)
+        const client = await this.ClientFor(console)
+        return client.Get(profile.Resource, path)
+    }
+
+    /**
+     * Freeze and queue an ordered group of catalogued actions on `console` under one approval. The restrictive
+     * short-circuit is enforced locally: if any item's level is `None` (no approval can carry it), nothing is sent and
+     * the group is refused — mirroring single invoke's "never attempts". Otherwise the whole ordered set is POSTed and
+     * the server's verdict relayed: queued (one human must approve the group), refused (an item outside its ceiling, the
+     * kill switch), or refused-by-server (the ceiling wall). A queued group is never a success.
+     */
+    public async QueueGroup(console: string, items: readonly GroupItemInput[]): Promise<GroupOutcome>
+    {
+        const R = ActRunner
+        const profile = this.Profile(console)
+        const catalogue = await this.Catalogue(console)
+        const request = GroupRequest.Build(catalogue, items)
+        const none = request.Actions.findIndex(a => a.Level === AutomationLevel.None)
+        if (none >= 0)
+        {
+            const action = request.Actions[none]
+            const reason = action.Ceiling === AutomationLevel.None ? R.CeilingReason : R.SettingReason
+            return GroupOutcome.Refused(profile.Name, profile.ConsoleUrl, reason, none, action.ActionId, action.Ceiling)
+        }
+        const client = await this.ClientFor(console)
+        const response = await client.Call(profile.Resource, R.PostMethod, R.GroupsPathOf(profile), request.Bytes)
+        return this.MapQueue(response, profile)
+    }
+
+    /** Redeem an approved group once: the server executes each item in order and answers the per-item report. A second
+     *  redeem, or a group that is not this principal's / not approved / expired / already used, comes back a conflict. */
+    public async RedeemGroup(console: string, groupId: string): Promise<GroupOutcome>
+    {
+        const R = ActRunner
+        const profile = this.Profile(console)
+        const client = await this.ClientFor(console)
+        const path = R.GroupsPathOf(profile) + R.PathSeparator + encodeURIComponent(groupId) + R.RedeemSuffix
+        const response = await client.Call(profile.Resource, R.PostMethod, path, undefined)
+        return this.MapRedeem(response, profile)
+    }
+
+    /** Read one group's current status (pending / approved / refused / used / expired), to decide whether to redeem. */
+    public async GroupStatus(console: string, groupId: string): Promise<GroupOutcome>
+    {
+        const R = ActRunner
+        const profile = this.Profile(console)
+        const client = await this.ClientFor(console)
+        const body = await client.Get(profile.Resource, R.GroupsPathOf(profile) + R.PathSeparator + encodeURIComponent(groupId))
+        const summary = GroupOutcome.SummaryFrom(body)
+        if (summary === undefined)
+        {
+            throw new Error(R.MalformedGroup)
+        }
+        return GroupOutcome.Status(profile.Name, profile.ConsoleUrl, summary)
+    }
+
+    private static GroupsPathOf(profile: ConsoleProfile): string
+    {
+        return profile.AutomationPrefix + ActRunner.GroupsSuffix
+    }
+
+    private MapQueue(response: HttpResponse, profile: ConsoleProfile): GroupOutcome
+    {
+        const R = ActRunner
+        const body = response.Body
+        switch (response.Status)
+        {
+            case R.AcceptedStatus:
+            {
+                const summary = GroupOutcome.SummaryFrom(body)
+                if (summary === undefined)
+                {
+                    throw new ConsoleCallError(response.Status, body)
+                }
+                return GroupOutcome.Queued(profile.Name, profile.ConsoleUrl, summary)
+            }
+            case R.UnprocessableStatus:
+                return GroupOutcome.Refused(profile.Name, profile.ConsoleUrl, R.FieldStr(body, R.ReasonField), R.FieldNum(body, R.IndexField), R.FieldStr(body, R.GroupActionField), R.FieldStr(body, R.CeilingField))
+            case R.ForbiddenStatus:
+                return GroupOutcome.RefusedByServer(profile.Name, profile.ConsoleUrl, R.FieldStr(body, R.ReasonField), R.FieldStr(body, R.GroupActionField), R.FieldStr(body, R.CeilingField), response.Status)
+            default:
+                throw new ConsoleCallError(response.Status, body)
+        }
+    }
+
+    private MapRedeem(response: HttpResponse, profile: ConsoleProfile): GroupOutcome
+    {
+        const R = ActRunner
+        const body = response.Body
+        switch (response.Status)
+        {
+            case R.OkStatus:
+                return GroupOutcome.Executed(profile.Name, profile.ConsoleUrl, R.Field(body, R.ReportField))
+            case R.ConflictStatus:
+                return GroupOutcome.Conflict(profile.Name, profile.ConsoleUrl, R.FieldStr(body, R.ReasonField), response.Status)
+            case R.ForbiddenStatus:
+                return GroupOutcome.RefusedByServer(profile.Name, profile.ConsoleUrl, R.FieldStr(body, R.ReasonField), R.FieldStr(body, R.GroupActionField), R.FieldStr(body, R.CeilingField), response.Status)
+            default:
+                throw new ConsoleCallError(response.Status, body)
+        }
+    }
+
+    private static Field(body: unknown, key: string): unknown
+    {
+        return body !== null && typeof body === 'object' ? (body as Record<string, unknown>)[key] : undefined
+    }
+
+    private static FieldStr(body: unknown, key: string): string | undefined
+    {
+        const value = ActRunner.Field(body, key)
+        return typeof value === 'string' ? value : undefined
+    }
+
+    private static FieldNum(body: unknown, key: string): number | undefined
+    {
+        const value = ActRunner.Field(body, key)
+        return typeof value === 'number' ? value : undefined
     }
 
     private async Act(console: string, actionId: string, options: InvokeOptions, build: (action: CatalogueAction) => ActionRequest): Promise<ActOutcome>
