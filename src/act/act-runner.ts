@@ -5,7 +5,7 @@ import { GroupOutcome } from './group-outcome.js'
 import { GroupRequest, type GroupItemInput } from './group-request.js'
 import type { HttpResponse } from '../http/http-response.js'
 import { KmsEcSigner } from '../credential/kms-ec-signer.js'
-import type { IEcSigner } from '../crypto/ec-signer.js'
+import { SignerCache, type SignerFactory } from '../credential/signer-cache.js'
 import { OidcDiscovery } from './oidc-discovery.js'
 import { ActionCatalogue, AutomationLevel, type CatalogueAction } from './action-catalogue.js'
 import { ActionRequest } from './action-request.js'
@@ -128,17 +128,18 @@ export class ActRunner
     {
     }
 
-    /** The production runner: a shared KMS signer (built once), per-console discovery + AutomationClient, and a real-clock watcher. */
-    public static Create(config: ActConfig): ActRunner
+    /**
+     * The production runner: KMS signers cached per distinct key (a profile's own `Kms` when it names one, else the
+     * config's top-level key), per-console discovery + AutomationClient, and a real-clock watcher. Inject `signerFor`
+     * in tests to build signers without reaching KMS.
+     */
+    public static Create(config: ActConfig, options?: { signerFor?: SignerFactory }): ActRunner
     {
         const discovery = new OidcDiscovery()
-        let signer: IEcSigner | undefined
+        const signers = new SignerCache(options?.signerFor ?? (settings => KmsEcSigner.Create(settings)))
         const clientFor = async (profile: ConsoleProfile): Promise<AutomationClient> =>
         {
-            if (signer === undefined)
-            {
-                signer = await KmsEcSigner.Create(config.Kms)
-            }
+            const signer = await signers.For(profile.Kms ?? config.Kms)
             const tokenEndpoint = await discovery.TokenEndpoint(profile.Issuer)
             return new AutomationClient(signer, profile.ClientId, profile.Issuer, tokenEndpoint, new ConsoleClient(profile.BaseUrl))
         }
