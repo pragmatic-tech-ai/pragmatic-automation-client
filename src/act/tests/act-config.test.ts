@@ -108,6 +108,63 @@ test('a relative serviceAccountKeyFile is refused, naming the path', () =>
     Refuses(doc => { (doc.kms as Record<string, unknown>).serviceAccountKeyFile = '.secrets/key.json' }, 'kms.serviceAccountKeyFile')
 })
 
+test('a console may carry its own kms key, parsed into Kms', () =>
+{
+    const doc = Valid()
+    ;((doc.consoles as Record<string, Record<string, unknown>>).platform).kms = {
+        project: 'pragmatic-ops',
+        location: 'europe-west3',
+        keyRing: 'mvp-ops',
+        cryptoKey: 'agentic-e2e-runner',
+        cryptoKeyVersion: '1',
+        serviceAccountKeyFile: 'C:/Users/me/.secrets/gcp-pragmatic-identity.json',
+    }
+
+    const config = ActConfig.Parse(doc, Source)
+
+    const platform = config.Consoles.get('platform')
+    assert.equal(platform?.Kms?.CryptoKey, 'agentic-e2e-runner')
+    assert.equal(platform?.Kms?.KeyRing, 'mvp-ops')
+})
+
+test('a console without a kms block has an undefined Kms', () =>
+{
+    const config = ActConfig.Parse(Valid(), Source)
+
+    assert.equal(config.Consoles.get('platform')?.Kms, undefined)
+})
+
+test('a relative serviceAccountKeyFile inside a per-profile kms is refused, naming the nested path', () =>
+{
+    Refuses(doc =>
+    {
+        ((doc.consoles as Record<string, Record<string, unknown>>).platform).kms = {
+            project: 'pragmatic-ops',
+            location: 'europe-west3',
+            keyRing: 'mvp-ops',
+            cryptoKey: 'agentic-e2e-runner',
+            cryptoKeyVersion: '1',
+            serviceAccountKeyFile: '.secrets/key.json',
+        }
+    }, 'consoles.platform.kms.serviceAccountKeyFile')
+})
+
+test('an unknown member inside a per-profile kms is refused, naming the nested path', () =>
+{
+    Refuses(doc =>
+    {
+        ((doc.consoles as Record<string, Record<string, unknown>>).platform).kms = {
+            project: 'pragmatic-ops',
+            location: 'europe-west3',
+            keyRing: 'mvp-ops',
+            cryptoKey: 'agentic-e2e-runner',
+            cryptoKeyVersion: '1',
+            serviceAccountKeyFile: 'C:/Users/me/.secrets/gcp-pragmatic-identity.json',
+            surprise: 1,
+        }
+    }, 'consoles.platform.kms.surprise')
+})
+
 test('a console name not matching the slug pattern is refused, naming it', () =>
 {
     Refuses(doc =>

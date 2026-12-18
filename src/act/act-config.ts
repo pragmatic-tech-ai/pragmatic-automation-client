@@ -23,7 +23,9 @@ export class ActConfigError extends Error
 /**
  * One addressable console: the config key (`Name`) the CLI uses, its action-id `Kind`, the automation `BaseUrl`, the
  * realm token `Resource` (audience), the realm `Issuer` and `ClientId` the service account authenticates as, and the
- * human `ConsoleUrl` the owner is pointed at. There may be several tenant consoles, each with its own realm.
+ * human `ConsoleUrl` the owner is pointed at. There may be several tenant consoles, each with its own realm. An
+ * optional `Kms` names a signing key of this profile's own (for a service account whose public key is a different KMS
+ * key than the coordinator's); when absent, the profile signs with the config's top-level `Kms` key.
  */
 export class ConsoleProfile
 {
@@ -39,7 +41,8 @@ export class ConsoleProfile
         public readonly Resource: string,
         public readonly Issuer: string,
         public readonly ClientId: string,
-        public readonly ConsoleUrl: string)
+        public readonly ConsoleUrl: string,
+        public readonly Kms?: KmsSettings)
     {
         Object.freeze(this)
     }
@@ -52,10 +55,11 @@ export class ConsoleProfile
 }
 
 /**
- * The coordinator's `act` configuration: where the KMS signing key lives (a path to the SA key file, never a secret
- * itself) and the consoles in scope. Parsed strictly — an unknown or missing member, a bad kind, a non-https url
- * (loopback http aside, for the test fakes), a relative key path, or a console name outside the slug pattern is
- * refused with an `ActConfigError` naming the JSON path. The file holds no secret.
+ * The coordinator's `act` configuration: where the default KMS signing key lives (a path to the SA key file, never a
+ * secret itself) and the consoles in scope. A console may carry its own optional `kms` block (same shape as the
+ * top-level one) to sign with a key of its own. Parsed strictly — an unknown or missing member, a bad kind, a
+ * non-https url (loopback http aside, for the test fakes), a relative key path, or a console name outside the slug
+ * pattern is refused with an `ActConfigError` naming the JSON path. The file holds no secret.
  */
 export class ActConfig
 {
@@ -73,6 +77,7 @@ export class ActConfig
     private static readonly ProfileIssuer = 'issuer'
     private static readonly ProfileClientId = 'clientId'
     private static readonly ProfileConsoleUrl = 'consoleUrl'
+    private static readonly ProfileKms = 'kms'
     private static readonly EnvVar = 'PRAGMATIC_ACT_CONFIG'
     private static readonly HomeConfigDir = '.pragmatic'
     private static readonly HomeConfigFile = 'act.json'
@@ -82,6 +87,7 @@ export class ActConfig
     private static readonly LoopbackHosts: readonly string[] = ['127.0.0.1', 'localhost']
     private static readonly KmsMembers: readonly string[] = ['project', 'location', 'keyRing', 'cryptoKey', 'cryptoKeyVersion', 'serviceAccountKeyFile']
     private static readonly ProfileMembers: readonly string[] = ['kind', 'baseUrl', 'resource', 'issuer', 'clientId', 'consoleUrl']
+    private static readonly OptionalProfileMembers: readonly string[] = ['kms']
     private static readonly TopMembers: readonly string[] = ['kms', 'consoles']
     private static readonly KeyFileEncoding = 'utf8'
     private static readonly MessagePrefix = 'act config '
@@ -131,26 +137,26 @@ export class ActConfig
         const A = ActConfig
         const root = A.Object(json, sourcePath, '')
         A.AssertMembers(root, A.TopMembers, sourcePath, '')
-        const kms = A.ParseKms(A.Object(root[A.KmsField], sourcePath, A.KmsField), sourcePath)
+        const kms = A.ParseKms(A.Object(root[A.KmsField], sourcePath, A.KmsField), sourcePath, A.KmsField)
         const consoles = A.ParseConsoles(A.Object(root[A.ConsolesField], sourcePath, A.ConsolesField), sourcePath)
         return new ActConfig(kms, consoles)
     }
 
-    private static ParseKms(kms: Record<string, unknown>, sourcePath: string): KmsSettings
+    private static ParseKms(kms: Record<string, unknown>, sourcePath: string, base: string): KmsSettings
     {
         const A = ActConfig
-        A.AssertMembers(kms, A.KmsMembers, sourcePath, A.KmsField)
-        const keyFile = A.String(kms[A.KmsKeyFile], sourcePath, A.KmsField + '.' + A.KmsKeyFile)
+        A.AssertMembers(kms, A.KmsMembers, sourcePath, base)
+        const keyFile = A.String(kms[A.KmsKeyFile], sourcePath, base + '.' + A.KmsKeyFile)
         if (!pathWin32.isAbsolute(keyFile) && !pathPosix.isAbsolute(keyFile))
         {
-            throw new ActConfigError(A.Message(sourcePath, A.KmsField + '.' + A.KmsKeyFile, 'must be an absolute path'))
+            throw new ActConfigError(A.Message(sourcePath, base + '.' + A.KmsKeyFile, 'must be an absolute path'))
         }
         return new KmsSettings(
-            A.String(kms[A.KmsProject], sourcePath, A.KmsField + '.' + A.KmsProject),
-            A.String(kms[A.KmsLocation], sourcePath, A.KmsField + '.' + A.KmsLocation),
-            A.String(kms[A.KmsKeyRing], sourcePath, A.KmsField + '.' + A.KmsKeyRing),
-            A.String(kms[A.KmsCryptoKey], sourcePath, A.KmsField + '.' + A.KmsCryptoKey),
-            A.String(kms[A.KmsCryptoKeyVersion], sourcePath, A.KmsField + '.' + A.KmsCryptoKeyVersion),
+            A.String(kms[A.KmsProject], sourcePath, base + '.' + A.KmsProject),
+            A.String(kms[A.KmsLocation], sourcePath, base + '.' + A.KmsLocation),
+            A.String(kms[A.KmsKeyRing], sourcePath, base + '.' + A.KmsKeyRing),
+            A.String(kms[A.KmsCryptoKey], sourcePath, base + '.' + A.KmsCryptoKey),
+            A.String(kms[A.KmsCryptoKeyVersion], sourcePath, base + '.' + A.KmsCryptoKeyVersion),
             keyFile)
     }
 
@@ -174,7 +180,7 @@ export class ActConfig
         const A = ActConfig
         const base = A.ConsolesField + '.' + name
         const profile = A.Object(value, sourcePath, base)
-        A.AssertMembers(profile, A.ProfileMembers, sourcePath, base)
+        A.AssertMembers(profile, A.ProfileMembers, sourcePath, base, A.OptionalProfileMembers)
         const kindValue = A.String(profile[A.ProfileKind], sourcePath, base + '.' + A.ProfileKind)
         const kind = (Object.values(ConsoleKind) as string[]).includes(kindValue) ? kindValue as ConsoleKind : undefined
         if (kind === undefined)
@@ -187,6 +193,8 @@ export class ActConfig
         A.AssertHttps(baseUrl, sourcePath, base + '.' + A.ProfileBaseUrl)
         A.AssertHttps(issuer, sourcePath, base + '.' + A.ProfileIssuer)
         A.AssertHttps(consoleUrl, sourcePath, base + '.' + A.ProfileConsoleUrl)
+        const kmsPath = base + '.' + A.ProfileKms
+        const kms = A.ProfileKms in profile ? A.ParseKms(A.Object(profile[A.ProfileKms], sourcePath, kmsPath), sourcePath, kmsPath) : undefined
         return new ConsoleProfile(
             name,
             kind,
@@ -194,15 +202,16 @@ export class ActConfig
             A.String(profile[A.ProfileResource], sourcePath, base + '.' + A.ProfileResource),
             issuer,
             A.String(profile[A.ProfileClientId], sourcePath, base + '.' + A.ProfileClientId),
-            consoleUrl)
+            consoleUrl,
+            kms)
     }
 
-    private static AssertMembers(value: Record<string, unknown>, members: readonly string[], sourcePath: string, path: string): void
+    private static AssertMembers(value: Record<string, unknown>, members: readonly string[], sourcePath: string, path: string, optional: readonly string[] = []): void
     {
         const A = ActConfig
         for (const key of Object.keys(value))
         {
-            if (!members.includes(key))
+            if (!members.includes(key) && !optional.includes(key))
             {
                 throw new ActConfigError(A.Message(sourcePath, A.Join(path, key), 'is not a known member'))
             }
