@@ -148,19 +148,44 @@ export class ActRunner
         return new ActRunner(config, clientFor, watcherFor)
     }
 
-    /** The console's catalogue, fetched from its own `GET <automation prefix>/actions` and cached for the runner's lifetime. */
+    /** The console's catalogue: the copy cached for the runner's lifetime, or a first fetch from its own `GET <automation prefix>/actions`. */
     public async Catalogue(console: string): Promise<ActionCatalogue>
     {
-        const cached = this.catalogues.get(console)
-        if (cached !== undefined)
-        {
-            return cached
-        }
+        return this.catalogues.get(console) ?? await this.FetchCatalogue(console)
+    }
+
+    /** Fetches the console's catalogue from its own `GET <automation prefix>/actions` and (re)caches it, replacing any stale copy. */
+    private async FetchCatalogue(console: string): Promise<ActionCatalogue>
+    {
         const profile = this.Profile(console)
         const client = await this.ClientFor(console)
         const catalogue = ActionCatalogue.FromBody(await client.Get(profile.Resource, profile.AutomationPrefix + ActRunner.ActionsSuffix), profile.Kind)
         this.catalogues.set(console, catalogue)
         return catalogue
+    }
+
+    /**
+     * Resolves `actionId` on `console` to its catalogued action, refetching the catalogue once if the cached copy does
+     * not carry it — so an action deployed to the console after the catalogue was first read (e.g. a control-plane
+     * self-upgrade that adds a governed action) is callable without restarting the runner. A genuinely unknown action
+     * triggers at most one refetch; the returned catalogue (fresh when a refetch happened) is the one the caller forms
+     * its "unknown action" error from, so the near-match suggestions reflect the live catalogue.
+     */
+    private async Resolve(console: string, actionId: string): Promise<{ action: CatalogueAction | undefined; catalogue: ActionCatalogue }>
+    {
+        const cached = this.catalogues.get(console)
+        if (cached === undefined)
+        {
+            const fresh = await this.FetchCatalogue(console)
+            return { action: fresh.Find(actionId), catalogue: fresh }
+        }
+        const hit = cached.Find(actionId)
+        if (hit !== undefined)
+        {
+            return { action: hit, catalogue: cached }
+        }
+        const refreshed = await this.FetchCatalogue(console)
+        return { action: refreshed.Find(actionId), catalogue: refreshed }
     }
 
     /** The configured console profiles, in config order. */
@@ -377,8 +402,7 @@ export class ActRunner
     {
         const R = ActRunner
         const profile = this.Profile(console)
-        const catalogue = await this.Catalogue(console)
-        const action = catalogue.Find(actionId)
+        const { action, catalogue } = await this.Resolve(console, actionId)
         if (action === undefined)
         {
             throw new ActUsageError(R.Unknown(actionId, catalogue))

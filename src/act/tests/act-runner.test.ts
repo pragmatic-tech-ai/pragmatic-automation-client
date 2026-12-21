@@ -44,10 +44,22 @@ class FakeConsole implements IHttpTransport
     private markSeen: () => void = () => {}
     public OnAction: (method: string, path: string, body: Uint8Array | undefined, approval: string | undefined) => Reply = () => ({ status: 500, body: {} })
 
-    public constructor(private readonly catalogue: readonly unknown[])
+    public constructor(private catalogue: readonly unknown[])
     {
         this.CatalogueSeen = new Promise<void>(resolve => { this.markSeen = resolve })
         this.ListSeen = new Promise<void>(resolve => { this.markListSeen = resolve })
+    }
+
+    /** Simulates an action deployed to the console after a catalogue was fetched: the next fetch sees the added entry. */
+    public Deploy(entry: unknown): void
+    {
+        this.catalogue = [...this.catalogue, entry]
+    }
+
+    /** How many catalogue reads (`GET /api/automation/actions`) this console has served. */
+    public CatalogueFetches(): number
+    {
+        return this.Sends.filter(s => s.Path === ActionsPath).length
     }
 
     public async PostForm(): Promise<HttpResponse>
@@ -335,6 +347,37 @@ test('an unknown action throws an ActUsageError naming near matches', async () =
     await assert.rejects(
         () => runner.Invoke('platform', 'platform.tenants.obliterate', new Map(), undefined, { Wait: false }),
         (err: unknown) => err instanceof ActUsageError && err.message.includes('platform.tenants.suspend'))
+})
+
+test('invoke refetches the catalogue when the action is absent from the cached copy, so a just-deployed action is callable without a restart', async () =>
+{
+    const fake = new FakeConsole([ResumeEntry])
+    fake.OnAction = () => ({ status: 200, body: { applied: true } })
+    const runner = await BuildRunner(fake)
+
+    // Prime the cache with a catalogue that does not yet carry the action.
+    await runner.Invoke('platform', 'platform.tenants.resume', new Map([['id', 't1']]), undefined, { Wait: false })
+    const primed = fake.CatalogueFetches()
+    // The action is deployed to the console after the cache was primed (e.g. a control-plane self-upgrade).
+    fake.Deploy(SuspendEntry)
+
+    const outcome = await runner.Invoke('platform', 'platform.tenants.suspend', new Map([['id', 't1']]), undefined, { Wait: false })
+
+    assert.equal(outcome.Kind, OutcomeKind.Executed)
+    // Exactly one refetch was triggered by the cache miss — not a refetch on every call.
+    assert.equal(fake.CatalogueFetches(), primed + 1)
+})
+
+test('a genuinely unknown action refetches once then still throws, and does not refetch again on a later call', async () =>
+{
+    const fake = new FakeConsole([ResumeEntry])
+    const runner = await BuildRunner(fake)
+
+    await runner.Catalogue('platform')
+    const primed = fake.CatalogueFetches()
+
+    await assert.rejects(() => runner.Invoke('platform', 'platform.tenants.obliterate', new Map(), undefined, { Wait: false }), ActUsageError)
+    assert.equal(fake.CatalogueFetches(), primed + 1)
 })
 
 test('ActOutcome.ToJson is camelCase and omits undefined values', () =>
